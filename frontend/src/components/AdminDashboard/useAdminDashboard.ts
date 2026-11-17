@@ -30,8 +30,6 @@ export function useAdminDashboard(initialTab?: string) {
   const [activeTab, setActiveTab] = useState(requestedTab || 'dashboard');
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isSidebarExpanded, setIsSidebarExpanded] = useState(true);
-  const [openSidebarGroup, setOpenSidebarGroup] = useState<string | null>('work');
-  const [mobileRailGroup, setMobileRailGroup] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [filterStatus, setFilterStatus] = useState('ALL');
   const [buildOperatorView, setBuildOperatorView] = useState('overview');
@@ -75,6 +73,7 @@ export function useAdminDashboard(initialTab?: string) {
     content: {}, traffic: {}, predictions: { recommendations: [] },
   });
   const [loading, setLoading] = useState(false);
+  const [attentionQueueUnavailable, setAttentionQueueUnavailable] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [selectedAssessment, setSelectedAssessment] = useState<Assessment | null>(null);
   const [selectedSubscriptionForEditor, setSelectedSubscriptionForEditor] = useState<string | null>(null);
@@ -90,10 +89,39 @@ export function useAdminDashboard(initialTab?: string) {
   const selectedProjectRequestIdRef = useRef(selectedProjectRequestId);
 
   const fetchData = useCallback(async () => {
+    setLoading(true);
     try {
       if (activeTab === 'dashboard') {
-        const res = await apiClient.getAdminStats() as unknown as { success: boolean; data: DashboardStats };
-        if (res.success) setStats(res.data);
+        const [statsResult, projectsResult, subscriptionsResult] = await Promise.allSettled([
+          apiClient.getAdminStats(),
+          apiClient.getAdminProjectRequests(),
+          apiClient.getAdminSubscriptions(),
+        ]);
+        let statsAvailable = false;
+        let projectsAvailable = false;
+        let reviewsAvailable = false;
+        if (statsResult.status === 'fulfilled') {
+          const res = statsResult.value as unknown as { success: boolean; data: DashboardStats };
+          if (res.success) {
+            setStats(res.data);
+            statsAvailable = true;
+          }
+        }
+        if (projectsResult.status === 'fulfilled') {
+          const res = projectsResult.value as { success: boolean; data: ProjectRequest[] };
+          if (res.success) {
+            setProjectRequests(res.data);
+            projectsAvailable = true;
+          }
+        }
+        if (subscriptionsResult.status === 'fulfilled') {
+          const res = subscriptionsResult.value as { success: boolean; data: Subscription[] };
+          if (res.success) {
+            setReviewProjects(res.data.filter((subscription) => subscription.reviewRequested === true));
+            reviewsAvailable = true;
+          }
+        }
+        setAttentionQueueUnavailable(!statsAvailable || !projectsAvailable || !reviewsAvailable);
       } else if (activeTab === 'leads') {
         const res = await apiClient.getAdminLeads() as { success: boolean; data: Lead[] };
         if (res.success) setLeads(res.data);
@@ -649,7 +677,6 @@ export function useAdminDashboard(initialTab?: string) {
   const openAdminTab = (tabId: string) => {
     setActiveTab(tabId);
     setIsSidebarOpen(false);
-    setMobileRailGroup(null);
     if (typeof window !== 'undefined') window.history.pushState(null, '', `/admin/${tabId}`);
   };
 
@@ -657,7 +684,6 @@ export function useAdminDashboard(initialTab?: string) {
     router,
     activeTab, setActiveTab, openAdminTab,
     isSidebarOpen, setIsSidebarOpen, isSidebarExpanded, setIsSidebarExpanded,
-    openSidebarGroup, setOpenSidebarGroup, mobileRailGroup, setMobileRailGroup,
     searchTerm, setSearchTerm, filterStatus, setFilterStatus,
     buildOperatorView, setBuildOperatorView,
     briefMissingItems, setBriefMissingItems, briefClarificationMessage, setBriefClarificationMessage,
@@ -665,12 +691,13 @@ export function useAdminDashboard(initialTab?: string) {
     quoteMilestoneDraft, setQuoteMilestoneDraft, quoteCostDraft, setQuoteCostDraft,
     studioTaskDraft, setStudioTaskDraft, studioBlockerDraft, setStudioBlockerDraft,
     studioUpdateDraft, setStudioUpdateDraft, studioLinkDraft, setStudioLinkDraft,
-    reviewChatOpen, setReviewChatOpen, reviewChatMessages, reviewChatDraft, setReviewChatDraft,
+    reviewChatOpen, setReviewChatOpen, reviewChatMessages, setReviewChatMessages, reviewChatDraft, setReviewChatDraft,
     reviewChatChoiceDraft, setReviewChatChoiceDraft, reviewChatLoading, reviewChatSending, handleSendAdminReviewChat, handleDecideProjectLifecycleRequest, handleRecordCancellationRefund,
     handoffChatMessages, handoffChatDraft, setHandoffChatDraft, handoffChatLoading, handoffChatSending,
     handoffChatLoadedRequestId, fetchAdminHandoffChat, handleSendAdminHandoffChat,
     agreementDraft, setAgreementDraft,
     stats, leads, users, subscriptions, assessments, projectRequests, setProjectRequests,
+    attentionQueueUnavailable,
     selectedProjectRequestId, setSelectedProjectRequestId, activeAdminBuildChapter, setActiveAdminBuildChapter,
     reviewProjects, media, analytics, loading, submitting, fetchData,
     selectedAssessment, selectedSubscriptionForEditor, setSelectedSubscriptionForEditor,
@@ -681,7 +708,7 @@ export function useAdminDashboard(initialTab?: string) {
     handleUploadMedia, handleDeleteMedia, handleDeploySite, handleUpdateReview, handleCompleteReview,
     handleTriggerAIGeneration, handleViewAssessment, handleDeleteAssessment,
     handleSuspendSubscription, handleDeleteSubscription,
-    handleUpdateProjectRequest, patchProjectRequestLocal, replaceProjectRequestLocal,
+    handleUpdateProjectRequest, patchProjectRequestLocal, replaceProjectRequestLocal, fetchAdminReviewChat,
     handleCreateStudioTask, handleUpdateStudioTask, handleCreateStudioBlocker, handleUpdateStudioBlocker,
     handleCreateStudioUpdate, handleCreatePreviewLink, handleClearPreviewLink, handleCreateStudioLink,
     handleLogout,

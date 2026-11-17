@@ -377,6 +377,12 @@ model ProjectRequest {
   budget          String?
   timeline        String?
   summary         String?
+  source          String        @default("client_submitted")
+  clientConfirmationStatus String @default("not_required")
+  clientConfirmationSnapshot Json?
+  clientConfirmedAt DateTime?
+  clientCorrectionRequestedAt DateTime?
+  dueDate         DateTime?
   status          String        @default("submitted")
   priority        String        @default("normal")
   quotedAmount    Float?

@@ -32,6 +32,7 @@ router.delete('/leads/:id', adminController.deleteLead);
 // User management
 router.delete('/users/:id', adminController.deleteUser);
 router.get('/users', adminController.getUsers);
+router.post('/users/:id/password-setup', adminController.sendClientPasswordSetup);
 router.put('/users/:id/role', [
   body('role').isIn(['user', 'admin', 'client']).withMessage('Invalid role'),
   validate
@@ -44,6 +45,8 @@ router.delete('/assessments/:id', adminController.deleteAssessment);
 
 // Build request management
 router.get('/project-requests', adminController.getProjectRequests);
+router.post('/project-requests', adminController.createAdminBuildProject);
+router.put('/project-requests/:id/meeting-details', adminController.updateAdminMeetingDetails);
 router.post('/repair/requests/:id/diagnosis-fee', repairController.setRepairDiagnosisFee);
 router.post('/repair/requests/:id/proposal', repairController.sendRepairProposal);
 router.post('/repair/requests/:id/review', repairController.submitRepairForReview);

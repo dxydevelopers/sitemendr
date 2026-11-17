@@ -869,6 +869,7 @@ exports.resetPassword = async (req, res) => {
       where: { id: user.id },
       data: {
         password: hashedPassword,
+        isEmailVerified: true,
         passwordResetToken: null,
         passwordResetExpires: null,
       }

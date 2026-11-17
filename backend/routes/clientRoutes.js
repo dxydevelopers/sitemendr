@@ -29,6 +29,7 @@ router.post('/repair/requests/:requestId/review-response', repairController.resp
 router.post('/repair/requests/:requestId/cancellation', repairController.requestRepairCancellation);
 router.get('/project-requests/:requestId/conversation', clientController.getProjectConversation);
 router.post('/project-requests/:requestId/conversation', clientController.createProjectConversationMessage);
+router.post('/project-requests/:requestId/meeting-confirmation', clientController.respondToAdminMeetingConfirmation);
 
 router.use(checkPaymentStatus);
 

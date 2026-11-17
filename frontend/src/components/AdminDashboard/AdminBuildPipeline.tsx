@@ -11,14 +11,14 @@
 
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 
 import {
   ArrowLeft, ChevronRight, Search, Package, UserRound, Mail, CalendarDays,
   Activity, Clock, CreditCard, MessageSquare, Check, ExternalLink, Send,
   CircleDollarSign, Layout, Folder, Eye, Sparkles, X,
 } from 'lucide-react';
-import type { StudioTask, StudioBlocker } from './AdminDashboard_types';
+import type { ProjectRequest, StudioTask, StudioBlocker } from './AdminDashboard_types';
 import {
   adminBuildChapters, closedBuildStatuses, buildOperatorViews, briefMissingOptions,
   getAdminBuildChapter, getAdminBuildProgress, getAdminNextAction, getAdminBuildState,
@@ -26,6 +26,8 @@ import {
 } from './utils';
 import type { UseAdminDashboardReturn } from './useAdminDashboard';
 import ProjectConversationEntries from '../ClientDashboard/ProjectConversationEntries';
+import AdminCreateBuildProject from './AdminCreateBuildProject';
+import { apiClient } from '@/lib/api';
 
 interface AdminBuildPipelineProps {
   dashboard: UseAdminDashboardReturn;
@@ -56,6 +58,35 @@ export default function AdminBuildPipeline({ dashboard }: AdminBuildPipelineProp
     && reviewChatMessages.some(message => message.senderRole === 'admin'
       && new Date(message.createdAt).getTime() >= new Date(selectedProjectRequest.handoffIssuesReportedAt as string).getTime()));
   const [launchUrlDraft, setLaunchUrlDraft] = useState('');
+  const [dueFilter, setDueFilter] = useState<'all' | 'soon' | 'overdue' | 'unscheduled'>('all');
+  const [ownerFilter, setOwnerFilter] = useState<'all' | 'team' | 'client'>('all');
+  const [clientFilter, setClientFilter] = useState('all');
+  const [meetingEditBusy, setMeetingEditBusy] = useState(false);
+  const [meetingEditFeedback, setMeetingEditFeedback] = useState('');
+  const [meetingDetailsDraft, setMeetingDetailsDraft] = useState({ title: '', businessName: '', packageIntent: '', budget: '', timeline: '', dueDate: '', summary: '' });
+  const handleAdminProjectCreated = (project: ProjectRequest) => {
+    dashboard.setProjectRequests(current => [project, ...current.filter(item => item.id !== project.id)]);
+    setSelectedProjectRequestId(project.id);
+    setActiveAdminBuildChapter(null);
+  };
+
+  const resubmitMeetingDetails = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!selectedProjectRequest || meetingEditBusy) return;
+    setMeetingEditBusy(true);
+    setMeetingEditFeedback('');
+    try {
+      const response = await apiClient.updateAdminMeetingDetails(selectedProjectRequest.id, meetingDetailsDraft);
+      if (!response.success || !response.data) throw new Error(response.message || 'Could not update the meeting notes.');
+      dashboard.replaceProjectRequestLocal(selectedProjectRequest.id, response.data as unknown as ProjectRequest);
+      setMeetingEditFeedback(response.message || 'Updated details sent for confirmation.');
+      await dashboard.fetchAdminReviewChat(selectedProjectRequest.id);
+    } catch (error) {
+      setMeetingEditFeedback(error instanceof Error ? error.message : 'Could not update the meeting notes.');
+    } finally {
+      setMeetingEditBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (!selectedProjectRequest) return;
@@ -81,6 +112,29 @@ export default function AdminBuildPipeline({ dashboard }: AdminBuildPipelineProp
   useEffect(() => {
     setLaunchUrlDraft(selectedProjectRequest?.launchUrl || '');
   }, [selectedProjectRequest?.id, selectedProjectRequest?.launchUrl]);
+  useEffect(() => {
+    const snapshot = selectedProjectRequest?.clientConfirmationSnapshot || {};
+    setMeetingDetailsDraft({
+      title: String(snapshot.title || selectedProjectRequest?.title || ''),
+      businessName: String(snapshot.businessName || selectedProjectRequest?.businessName || ''),
+      packageIntent: String(snapshot.packageIntent || selectedProjectRequest?.packageIntent || ''),
+      budget: String(snapshot.budget || selectedProjectRequest?.budget || ''),
+      timeline: String(snapshot.timeline || selectedProjectRequest?.timeline || ''),
+      dueDate: String(snapshot.dueDate || selectedProjectRequest?.dueDate || '').slice(0, 10),
+      summary: String(snapshot.summary || selectedProjectRequest?.summary || ''),
+    });
+    setMeetingEditFeedback('');
+  }, [selectedProjectRequest?.id]);
+  useEffect(() => {
+    const onConversationMessage = (event: Event) => {
+      const detail = (event as CustomEvent<{ requestId?: string; message?: import('./AdminDashboard_types').ReviewChatMessage }>).detail;
+      if (!detail?.message || detail.requestId !== selectedProjectRequestId) return;
+      dashboard.setReviewChatMessages(current => [...current.filter(item => item.id !== detail.message?.id), detail.message as import('./AdminDashboard_types').ReviewChatMessage]
+        .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()));
+    };
+    window.addEventListener('sitemendr:project-conversation-message', onConversationMessage);
+    return () => window.removeEventListener('sitemendr:project-conversation-message', onConversationMessage);
+  }, [dashboard.setReviewChatMessages, selectedProjectRequestId]);
   const pendingLifecycleMessages = reviewChatMessages.filter(item => item.eventData?.lifecycleStatus === 'pending' && ['pause', 'cancel'].includes(String(item.eventData?.lifecycleType)));
 
   const decideLifecycleFromConversation = async (messageId: string, decision: 'confirm' | 'decline' | 'resume' | 'reopen') => {
@@ -136,8 +190,39 @@ export default function AdminBuildPipeline({ dashboard }: AdminBuildPipelineProp
   const selectedBuildOperatorViewIndex = selectedBuildOperatorView ? buildOperatorViews.findIndex(v => v.id === selectedBuildOperatorView.id) : -1;
   const previousBuildOperatorView = selectedBuildOperatorViewIndex > 0 ? buildOperatorViews[selectedBuildOperatorViewIndex - 1] : null;
   const nextBuildOperatorView = selectedBuildOperatorViewIndex >= 0 && selectedBuildOperatorViewIndex < buildOperatorViews.length - 1 ? buildOperatorViews[selectedBuildOperatorViewIndex + 1] : null;
-  const filteredProjectRequests = selectedBuildOperatorView ? filteredBySearch.filter(r => selectedBuildOperatorView.statuses.includes(r.status)) : [];
+  const getDueBucket = (request: ProjectRequest) => {
+  if (!request.dueDate) return 'unscheduled';
+  if (closedBuildStatuses.includes(request.status)) return 'scheduled';
+  const [year, month, day] = String(request.dueDate).slice(0, 10).split('-').map(Number);
+  const due = new Date(year, month - 1, day);
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const days = Math.ceil((due.getTime() - today.getTime()) / 86400000);
+  return days < 0 ? 'overdue' : days <= 7 ? 'soon' : 'scheduled';
+  };
+  const getActionOwner = (request: ProjectRequest) => {
+  if (request.clientConfirmationStatus === 'changes_requested') return 'team';
+  if (request.clientConfirmationStatus === 'pending') return 'client';
+  if (request.status === 'quote_ready' || (request.status === 'payment_agreement' && request.paymentAgreementStatus !== 'confirmed')) return 'client';
+  if (request.status === 'staging_review' && request.stagingReviewStatus !== 'changes_requested') return 'client';
+  if (request.status === 'handoff' && !request.handoffIssuesReportedAt && !request.completionAcknowledgedAt) return 'client';
+  return 'team';
+  };
+  const clientsById = new Map<string, { id: string; name: string }>();
+  projectRequests.forEach(request => {
+    if (request.user?.id) clientsById.set(request.user.id, { id: request.user.id, name: request.user.name || request.user.email || 'Client' });
+  });
+  const clientsInPipeline = [...clientsById.values()];
+  const filteredProjectRequests = selectedBuildOperatorView ? filteredBySearch.filter(r => selectedBuildOperatorView.statuses.includes(r.status)
+    && (clientFilter === 'all' || r.user?.id === clientFilter)
+    && (ownerFilter === 'all' || getActionOwner(r) === ownerFilter)
+    && (dueFilter === 'all' || (dueFilter === 'soon' && getDueBucket(r) === 'soon') || (dueFilter === 'overdue' && getDueBucket(r) === 'overdue') || (dueFilter === 'unscheduled' && getDueBucket(r) === 'unscheduled'))
+  ) : [];
   const buildOperatorCards = buildOperatorViews.map(view => ({ ...view, requests: projectRequests.filter(r => view.statuses.includes(r.status)) }));
+  const isWaitingOnClient = (request: ProjectRequest) => getActionOwner(request) === 'client';
+  const activeBuilds = projectRequests.filter(request => !closedBuildStatuses.includes(request.status));
+  const needsTeamAction = activeBuilds.filter(request => getActionOwner(request) === 'team');
+  const waitingOnClient = activeBuilds.filter(isWaitingOnClient);
+  const overdueBuilds = activeBuilds.filter(request => getDueBucket(request) === 'overdue');
 
   // ---------- LANE OVERVIEW ----------
   if (loading) {
@@ -145,9 +230,11 @@ export default function AdminBuildPipeline({ dashboard }: AdminBuildPipelineProp
   }
   if (projectRequests.length === 0) {
   return (
-  <div className="flex h-80 flex-col items-center justify-center border-y border-white/10 text-center">
+  <div className="flex min-h-80 flex-col items-center justify-center border-y border-white/10 px-5 text-center">
   <Sparkles className="mb-5 h-10 w-10 text-white/18" />
-  <p className="text-[10px] font-semibold text-white/38">No build requests yet</p>
+  <p className="text-sm font-semibold text-white">Start the build pipeline</p>
+  <p className="mt-2 max-w-md text-sm leading-6 text-white/44">Add a project from a client meeting or start with a request submitted by a client.</p>
+  <div className="mt-5"><AdminCreateBuildProject onCreated={handleAdminProjectCreated} /></div>
   </div>
   );
   }
@@ -155,6 +242,13 @@ export default function AdminBuildPipeline({ dashboard }: AdminBuildPipelineProp
   if (!selectedProjectRequestId && !selectedBuildOperatorView) {
   return (
   <div className="space-y-5 animate-fade-in">
+  <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+  <div><p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-ai-blue">Build workspace</p><h2 className="mt-1 text-xl font-semibold text-white">Build pipeline</h2><p className="mt-1 text-sm text-white/42">All client-submitted and admin-recorded builds, in one place.</p></div>
+  <AdminCreateBuildProject compact onCreated={handleAdminProjectCreated} />
+  </div>
+  <div className="grid gap-px overflow-hidden rounded-2xl border border-white/[0.07] bg-white/[0.07] sm:grid-cols-2 xl:grid-cols-4">
+    {[{ label: 'Active builds', value: activeBuilds.length, detail: 'Open work in the pipeline', tone: 'text-white' }, { label: 'Team action', value: needsTeamAction.length, detail: 'Ready for the next team step', tone: 'text-ai-blue' }, { label: 'Waiting on client', value: waitingOnClient.length, detail: 'A client decision is next', tone: 'text-amber-300' }, { label: 'Overdue', value: overdueBuilds.length, detail: 'Past the target date', tone: overdueBuilds.length ? 'text-red-300' : 'text-white' }].map(item => <div key={item.label} className="bg-[#0A0C10] px-4 py-4"><p className="text-[10px] font-semibold text-white/38">{item.label}</p><p className={`mt-2 text-2xl font-semibold ${item.tone}`}>{item.value}</p><p className="mt-1 text-[10px] text-white/34">{item.detail}</p></div>)}
+  </div>
   <div className="grid gap-px overflow-hidden bg-white/10 md:grid-cols-2 xl:grid-cols-4">
   {buildOperatorCards.map(lane => (
   <button key={lane.label} type="button" onClick={() => setBuildOperatorView(lane.id)} className="min-h-40 bg-[#0A0C10] px-5 py-5 text-left transition hover:bg-white/[0.035]">
@@ -188,9 +282,16 @@ export default function AdminBuildPipeline({ dashboard }: AdminBuildPipelineProp
   </div>
   </div>
 
-  <div className="flex items-center justify-between gap-4 px-5 py-4 lg:px-8">
-  <h3 className="text-sm font-semibold text-white">{selectedBuildOperatorView.label}</h3>
-  <span className="text-[10px] font-semibold text-white/34">{filteredProjectRequests.length} record{filteredProjectRequests.length === 1 ? '' : 's'}</span>
+  <div className="flex flex-col gap-3 px-5 py-4 lg:flex-row lg:items-center lg:justify-between lg:px-8">
+  <div><h3 className="text-sm font-semibold text-white">{selectedBuildOperatorView.label}</h3><span className="mt-1 block text-[10px] font-semibold text-white/34">{filteredProjectRequests.length} record{filteredProjectRequests.length === 1 ? '' : 's'}</span></div>
+  <div className="flex flex-wrap items-center gap-2">
+    <select aria-label="Filter by client" value={clientFilter} onChange={event => setClientFilter(event.target.value)} className="h-8 max-w-48 rounded-full border border-white/10 bg-[#0A0C10] px-3 text-[9px] font-semibold text-white/65 outline-none focus:border-ai-blue/45"><option value="all">All clients</option>{clientsInPipeline.map(client => <option key={client.id} value={client.id}>{client.name}</option>)}</select>
+    <span className="mr-1 text-[9px] font-semibold text-white/30">Next action</span>
+    {([{ id: 'all', label: 'Anyone' }, { id: 'team', label: 'Team' }, { id: 'client', label: 'Client' }] as const).map(filter => <button key={filter.id} type="button" aria-pressed={ownerFilter === filter.id} onClick={() => setOwnerFilter(filter.id)} className={`rounded-full border px-3 py-1.5 text-[9px] font-semibold transition ${ownerFilter === filter.id ? 'border-ai-blue/45 bg-ai-blue/10 text-white' : 'border-white/10 text-white/42 hover:text-white/75'}`}>{filter.label}</button>)}
+    <span className="mr-1 text-[9px] font-semibold text-white/30">Target date</span>
+    {([{ id: 'all', label: 'All' }, { id: 'soon', label: 'Due in 7 days' }, { id: 'overdue', label: 'Overdue' }, { id: 'unscheduled', label: 'No date' }] as const).map(filter => <button key={filter.id} type="button" aria-pressed={dueFilter === filter.id} onClick={() => setDueFilter(filter.id)} className={`rounded-full border px-3 py-1.5 text-[9px] font-semibold transition ${dueFilter === filter.id ? 'border-ai-blue/45 bg-ai-blue/10 text-white' : 'border-white/10 text-white/42 hover:text-white/75'}`}>{filter.label}</button>)}
+    <AdminCreateBuildProject compact onCreated={handleAdminProjectCreated} />
+  </div>
   </div>
   <div>
   {filteredProjectRequests.map(request => {
@@ -198,10 +299,16 @@ export default function AdminBuildPipeline({ dashboard }: AdminBuildPipelineProp
   const rowProgress = getAdminBuildProgress(request.status);
   const rowClientResponseSource = `${request.clientNotes || ''}\n${request.adminNotes || ''}`.toLowerCase();
   const rowClientResponded = rowChapter.id === 'brief' && (rowClientResponseSource.includes('client sent brief clarification') || rowClientResponseSource.includes('client brief clarification') || rowClientResponseSource.includes('client message:'));
-  const nextAction = rowClientResponded ? 'Review client response' : getAdminNextAction(request);
-  const rowState = getAdminBuildState(request);
+  const dueBucket = getDueBucket(request);
+  const rowBlocked = Boolean(request.studioBlockers?.some(blocker => blocker.status !== 'resolved') || request.studioTasks?.some(task => task.status === 'blocked') || request.buildMilestones?.some(milestone => milestone.status === 'blocked'));
+  const nextAction = request.clientConfirmationStatus === 'changes_requested' ? 'Review client correction' : rowBlocked ? 'Resolve blocker' : dueBucket === 'overdue' ? 'Review overdue work' : request.clientConfirmationStatus === 'pending' ? 'Confirm meeting details' : rowClientResponded ? 'Review client response' : getAdminNextAction(request);
+  const rowState = request.clientConfirmationStatus === 'pending' ? 'Waiting client' : rowBlocked ? 'Blocked' : dueBucket === 'overdue' ? 'Overdue' : getAdminBuildState(request);
   const summaryPreview = request.summary ? request.summary.split('\n').find(l => l.trim().length > 0) || request.summary : 'No project summary has been prepared yet.';
-  const rowAttentionReason = rowClientResponded ? 'Client response received. Review the new brief details and decide whether Scope can open.'
+  const rowAttentionReason = request.clientConfirmationStatus === 'changes_requested' ? 'Client flagged a difference in the meeting notes. Review their message before moving ahead.'
+  : rowBlocked ? 'A task, milestone, or project blocker needs a team update.'
+  : dueBucket === 'overdue' ? 'This project is past its target date. Review the next action and update the client if needed.'
+  : request.clientConfirmationStatus === 'pending' ? 'Waiting for the client to confirm the meeting notes. You can continue preparing the project.'
+  : rowClientResponded ? 'Client response received. Review the new brief details and decide whether Scope can open.'
   : request.status === 'in_review' ? 'Brief is under review. Confirm missing items or approve the request for Scope.'
   : request.status === 'submitted' ? 'New brief submitted. Start intake review and check what Scope needs.'
   : rowChapter.id === 'scope' ? (request.status === 'approved' ? 'Scope accepted. Prepare Agreement and payment terms.' : 'Scope is ready for client review. Confirm the quote and client note before Agreement opens.')
@@ -209,6 +316,7 @@ export default function AdminBuildPipeline({ dashboard }: AdminBuildPipelineProp
   const quoteLabel = request.quotedAmount ? `${request.quoteCurrency || request.user?.defaultCurrency || 'USD'} ${request.quotedAmount}` : 'Quote pending';
   const projectLabel = request.packageIntent || request.serviceType || 'Custom build';
   const createdAtLabel = request.createdAt ? new Date(request.createdAt).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'No date';
+  const dueDateLabel = request.dueDate ? new Date(request.dueDate).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : 'No target date';
 
   return (
   <button key={request.id} type="button" onClick={() => { setSelectedProjectRequestId(request.id); setActiveAdminBuildChapter(null); }}
@@ -217,16 +325,18 @@ export default function AdminBuildPipeline({ dashboard }: AdminBuildPipelineProp
   <span className="block truncate text-base font-semibold text-white">{request.title || request.businessName || 'Untitled build'}</span>
   <span className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 text-[10px] font-semibold ">
   <span className="inline-flex items-center gap-2 text-amber-300"><Package className="h-3.5 w-3.5" /><span>{projectLabel.replace(/_/g, ' ')}</span></span>
+  {request.source === 'admin_created' && <span className="rounded-full border border-ai-blue/20 px-2.5 py-1 text-[9px] font-semibold text-ai-blue">Meeting project</span>}
   <span className="inline-flex items-center gap-2 text-expert-green"><UserRound className="h-3.5 w-3.5" /><span>{request.user?.name || 'Unknown client'}</span></span>
   <span className="inline-flex min-w-0 items-start gap-2 text-ai-blue"><Mail className="h-3.5 w-3.5 shrink-0" /><span className="break-all normal-case ">{request.user?.email || 'No client email'}</span></span>
   <span className="inline-flex items-center gap-2 text-tech-purple"><CalendarDays className="h-3.5 w-3.5" /><span>{createdAtLabel}</span></span>
+  <span className={`inline-flex items-center gap-2 ${dueBucket === 'overdue' ? 'text-red-300' : dueBucket === 'soon' ? 'text-amber-300' : 'text-white/42'}`}><Clock className="h-3.5 w-3.5" /><span>{dueDateLabel}{dueBucket === 'overdue' ? ' · overdue' : dueBucket === 'soon' ? ' · due soon' : ''}</span></span>
   </span>
   </span>
   <span className="grid gap-3 sm:grid-cols-2 xl:grid-cols-2">
   {[
   { label: 'Next', value: nextAction, color: 'text-amber-300', icon: <ChevronRight className="h-3.5 w-3.5" /> },
   { label: 'Stage', value: rowChapter.label, color: 'text-ai-blue', icon: <Activity className="h-3.5 w-3.5" /> },
-  { label: 'State', value: rowClientResponded ? 'Client responded' : rowState, color: rowClientResponded ? 'text-expert-green' : 'text-white/58', icon: rowClientResponded ? <MessageSquare className="h-3.5 w-3.5" /> : <Clock className="h-3.5 w-3.5" /> },
+  { label: 'State', value: rowClientResponded ? 'Client responded' : rowState, color: rowClientResponded ? 'text-expert-green' : rowBlocked ? 'text-amber-300' : dueBucket === 'overdue' ? 'text-red-300' : 'text-white/58', icon: rowClientResponded ? <MessageSquare className="h-3.5 w-3.5" /> : <Clock className="h-3.5 w-3.5" /> },
   { label: 'Quote', value: quoteLabel, color: 'text-white/72', icon: <CreditCard className="h-3.5 w-3.5" /> },
   ].map(item => (
   <span key={item.label} className="min-w-0">
@@ -402,6 +512,9 @@ export default function AdminBuildPipeline({ dashboard }: AdminBuildPipelineProp
   const selectedPaymentReference = selectedClientNotes.match(/Reference:\s*([^\n]+)/i)?.[1]?.trim() || '';
   const selectedPaymentConfirmedAt = selectedProjectRequest.paymentConfirmedAt ? new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(selectedProjectRequest.paymentConfirmedAt)) : '';
   const selectedClientResponseReceivedAt = selectedProjectRequest.updatedAt ? new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(selectedProjectRequest.updatedAt)) : 'Recently';
+  const latestClientMeetingCorrection = selectedProjectRequest.clientConfirmationStatus === 'changes_requested'
+    ? [...reviewChatMessages].reverse().find(message => message.senderRole === 'client') : null;
+  const selectedMeetingSnapshot = selectedProjectRequest.clientConfirmationSnapshot || {};
   const selectedClientResponseLines = selectedClientResponseReceived ? selectedClientResponseSource.split('\n').map(l => l.trim()).filter(l => { const v = l.toLowerCase(); return l && !v.includes('client sent brief clarification') && !v.includes('client brief clarification'); }).map(l => l.replace(/^Client message:\s*/i, '')) : [];
   const selectedClientResponseRows = selectedClientResponseLines.flatMap(line => { const [label, ...rest] = line.split(':'); const answer = rest.join(':').trim(); return label && answer ? [{ label: label.trim(), answer }] : [{ label: 'Client response', answer: line }]; }).filter(row => briefMissingOptions.some(o => o.toLowerCase() === row.label.toLowerCase()));
   const selectedClientResponseSections = [
@@ -415,10 +528,14 @@ export default function AdminBuildPipeline({ dashboard }: AdminBuildPipelineProp
   const noteText = briefClarificationMessage.trim();
   const message = [missingText, noteText].filter(Boolean).join('\n');
   if (!message) return; // decision message set upstream via dashboard.setBriefDecisionMessage if needed
-  handleUpdateProjectRequest(selectedProjectRequest.id, { status: 'in_review', clientNotes: message });
+  handleUpdateProjectRequest(selectedProjectRequest.id, { status: 'in_review', clientNotes: selectedProjectRequest.source === 'admin_created' ? `Brief clarification requested.\n${message}` : message });
   void handleSendAdminReviewChat(message);
   };
   const handleSendScopeToClient = () => {
+  if (selectedProjectRequest.clientConfirmationStatus === 'changes_requested') {
+    setBriefDecisionMessage({ type: 'error', text: 'Review the client’s meeting correction before sending the scope decision.' });
+    return;
+  }
   if (!selectedProjectRequest.quotedAmount) return;
   const quoteMilestones = quoteMilestoneDraft.split('\n').map(line => {
     const [name, rawAmount] = line.split('|').map(value => value.trim());
@@ -462,6 +579,7 @@ export default function AdminBuildPipeline({ dashboard }: AdminBuildPipelineProp
   <span className="inline-flex items-center gap-2 text-expert-green"><UserRound className="h-3.5 w-3.5" />{selectedProjectRequest.user?.name || 'Unknown client'}</span>
   <span className="inline-flex items-start gap-2 text-ai-blue"><Mail className="mt-0.5 h-3.5 w-3.5 shrink-0" /><span className="break-all normal-case ">{selectedProjectRequest.user?.email || 'No email'}</span></span>
   <span className="inline-flex items-center gap-2 text-amber-300"><CalendarDays className="h-3.5 w-3.5" />{new Date(selectedProjectRequest.createdAt).toLocaleDateString()}</span>
+  <label className="inline-flex items-center gap-2 text-white/48"><Clock className="h-3.5 w-3.5" /><span>Target</span><input key={selectedProjectRequest.id} aria-label="Project target date" type="date" disabled={selectedProjectRequest.clientConfirmationStatus === 'changes_requested'} defaultValue={selectedProjectRequest.dueDate?.slice(0, 10) || ''} onBlur={event => { if (event.target.value !== (selectedProjectRequest.dueDate?.slice(0, 10) || '')) void handleUpdateProjectRequest(selectedProjectRequest.id, { dueDate: event.target.value || null }); }} className="min-w-0 border-b border-white/12 bg-transparent px-1 py-1 text-[10px] text-white/72 outline-none focus:border-ai-blue/50 disabled:opacity-40" /></label>
   </div>
   </div>
   {selectedAdminBuildChapter.id !== 'brief' && selectedAdminBuildChapter.id !== 'agreement' && (
@@ -498,6 +616,25 @@ export default function AdminBuildPipeline({ dashboard }: AdminBuildPipelineProp
   {/* BRIEF */}
   {selectedAdminBuildChapter.id === 'brief' && (
   <>
+  {selectedProjectRequest.source === 'admin_created' && (
+  <div className="mb-6 rounded-2xl border border-ai-blue/20 bg-ai-blue/[0.025] p-5">
+    <div className="flex flex-wrap items-center justify-between gap-3"><div><p className="text-[9px] font-semibold uppercase tracking-[0.14em] text-ai-blue">Meeting record</p><h4 className="mt-1 text-lg font-semibold text-white">Client confirmation</h4></div><span className={`rounded-full border px-3 py-1 text-[9px] font-semibold ${selectedProjectRequest.clientConfirmationStatus === 'confirmed' ? 'border-expert-green/25 text-expert-green' : selectedProjectRequest.clientConfirmationStatus === 'changes_requested' ? 'border-amber-300/25 text-amber-300' : 'border-white/10 text-white/50'}`}>{(selectedProjectRequest.clientConfirmationStatus || 'pending').replace(/_/g, ' ')}</span></div>
+    <p className="mt-2 text-xs leading-5 text-white/48">The client has a copy of these notes in their build workspace. Their confirmation does not mark payment as received.</p>
+    {typeof selectedMeetingSnapshot.summary === 'string' && <div className="mt-4 rounded-xl border border-white/[0.07] bg-black/10 p-4"><p className="text-[9px] font-semibold text-white/35">Meeting notes shared with client</p><p className="mt-2 whitespace-pre-line text-sm leading-6 text-white/72">{selectedMeetingSnapshot.summary}</p></div>}
+    {selectedProjectRequest.clientConfirmationStatus === 'changes_requested' && <div className="mt-4 rounded-xl border border-amber-300/15 bg-amber-300/[0.035] p-4"><p className="text-[9px] font-semibold text-amber-300">Client correction</p><p className="mt-2 whitespace-pre-line text-sm leading-6 text-white/75">{latestClientMeetingCorrection?.message || 'The client requested a correction. Open the project conversation to review their message.'}</p></div>}
+    {selectedProjectRequest.clientConfirmationStatus === 'changes_requested' && <form onSubmit={resubmitMeetingDetails} className="mt-5 grid gap-3 border-t border-white/10 pt-5 sm:grid-cols-2">
+      <label className="text-[10px] font-semibold text-white/50">Project name<input required maxLength={180} value={meetingDetailsDraft.title} onChange={event => setMeetingDetailsDraft(current => ({ ...current, title: event.target.value }))} className="mt-2 w-full rounded-lg border border-white/10 bg-black/20 px-3 py-2.5 text-sm font-normal text-white outline-none focus:border-ai-blue/50" /></label>
+      <label className="text-[10px] font-semibold text-white/50">Business or site<input value={meetingDetailsDraft.businessName} onChange={event => setMeetingDetailsDraft(current => ({ ...current, businessName: event.target.value }))} className="mt-2 w-full rounded-lg border border-white/10 bg-black/20 px-3 py-2.5 text-sm font-normal text-white outline-none focus:border-ai-blue/50" /></label>
+      <label className="text-[10px] font-semibold text-white/50">Build type<input value={meetingDetailsDraft.packageIntent} onChange={event => setMeetingDetailsDraft(current => ({ ...current, packageIntent: event.target.value }))} className="mt-2 w-full rounded-lg border border-white/10 bg-black/20 px-3 py-2.5 text-sm font-normal text-white outline-none focus:border-ai-blue/50" /></label>
+      <label className="text-[10px] font-semibold text-white/50">Budget / payment discussion<input value={meetingDetailsDraft.budget} onChange={event => setMeetingDetailsDraft(current => ({ ...current, budget: event.target.value }))} className="mt-2 w-full rounded-lg border border-white/10 bg-black/20 px-3 py-2.5 text-sm font-normal text-white outline-none focus:border-ai-blue/50" /></label>
+      <label className="text-[10px] font-semibold text-white/50">Timeline<input value={meetingDetailsDraft.timeline} onChange={event => setMeetingDetailsDraft(current => ({ ...current, timeline: event.target.value }))} className="mt-2 w-full rounded-lg border border-white/10 bg-black/20 px-3 py-2.5 text-sm font-normal text-white outline-none focus:border-ai-blue/50" /></label>
+      <label className="text-[10px] font-semibold text-white/50">Target date<input type="date" value={meetingDetailsDraft.dueDate} onChange={event => setMeetingDetailsDraft(current => ({ ...current, dueDate: event.target.value }))} className="mt-2 w-full rounded-lg border border-white/10 bg-black/20 px-3 py-2.5 text-sm font-normal text-white outline-none focus:border-ai-blue/50" /></label>
+      <label className="text-[10px] font-semibold text-white/50 sm:col-span-2">Updated meeting notes<textarea required rows={4} value={meetingDetailsDraft.summary} onChange={event => setMeetingDetailsDraft(current => ({ ...current, summary: event.target.value }))} className="mt-2 w-full resize-y rounded-lg border border-white/10 bg-black/20 px-3 py-2.5 text-sm font-normal leading-6 text-white outline-none focus:border-ai-blue/50" /></label>
+      <div className="flex flex-col gap-3 sm:col-span-2 sm:flex-row sm:items-center sm:justify-between"><p className="text-xs text-white/44">Save the corrected record and ask the client to confirm it again.</p><button disabled={meetingEditBusy} className="rounded-xl bg-ai-blue px-4 py-2.5 text-xs font-semibold text-white disabled:opacity-40">{meetingEditBusy ? 'Sending…' : 'Send updated notes'}</button></div>
+      {meetingEditFeedback && <p role="status" className="text-xs text-white/65 sm:col-span-2">{meetingEditFeedback}</p>}
+    </form>}
+  </div>
+  )}
   {selectedClientResponseReceived && (
   <div className="mb-6 py-5">
   <div className="flex flex-col gap-3 border-b border-expert-green/25 pb-5 md:flex-row md:items-start md:justify-between">
@@ -525,7 +662,7 @@ export default function AdminBuildPipeline({ dashboard }: AdminBuildPipelineProp
   </div>
   </div>
   )}
-  <div className={selectedClientResponseReceived ? 'mt-2' : 'border-y border-white/10'}>
+  {selectedProjectRequest.source !== 'admin_created' && <div className={selectedClientResponseReceived ? 'mt-2' : 'border-y border-white/10'}>
   <div className="hidden xl:grid xl:grid-cols-5">
   {selectedBriefAnswerRows.map(row => (
   <div key={row.question} className="min-w-0 border-b border-r border-white/10 px-4 py-4 [&:nth-child(5n)]:border-r-0">
@@ -542,7 +679,7 @@ export default function AdminBuildPipeline({ dashboard }: AdminBuildPipelineProp
   </div>
   ))}
   </div>
-  </div>
+  </div>}
   </>
   )}
 

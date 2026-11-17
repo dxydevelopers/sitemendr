@@ -10,6 +10,9 @@ const { issueBuildInvoice, getBillingIdentity } = require('../services/billingRe
 const { ADDONS, getAddon } = require('../services/addonCatalog');
 const { isBuildManagementUnlocked } = require('../services/siteManagement');
 const { AVAILABILITY_SUMMARY_DAYS, AVAILABILITY_HISTORY_RETENTION_DAYS, UPTIME_CHECK_INTERVAL_MINUTES } = require('../services/performancePolicy');
+const crypto = require('crypto');
+const bcrypt = require('bcryptjs');
+const { notify } = require('../services/notify');
 
 const isPerformanceContextMigrationPending = error => error?.code === 'P2022'
   && /performanceContext/i.test(`${error?.meta?.column || ''} ${error?.message || ''}`);
@@ -859,7 +862,7 @@ const defaultBuildMilestones = [
 ];
 
 const projectRequestInclude = {
-  user: true,
+  user: { select: { id: true, name: true, email: true, country: true, defaultCurrency: true, accountType: true, billingRegion: true } },
   assessment: {
     select: {
       id: true,
@@ -924,6 +927,207 @@ const resetBuildStartMilestones = async (projectRequestId) => {
 };
 
 // Build request management
+exports.createAdminBuildProject = async (req, res) => {
+  try {
+    const title = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
+    const clientName = typeof req.body?.clientName === 'string' ? req.body.clientName.trim() : '';
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const businessName = typeof req.body?.businessName === 'string' ? req.body.businessName.trim() : '';
+    const packageIntent = typeof req.body?.packageIntent === 'string' ? req.body.packageIntent.trim() : '';
+    const summary = typeof req.body?.summary === 'string' ? req.body.summary.trim() : '';
+    const timeline = typeof req.body?.timeline === 'string' ? req.body.timeline.trim() : '';
+    const budget = typeof req.body?.budget === 'string' ? req.body.budget.trim() : '';
+    const dueDate = req.body?.dueDate ? new Date(req.body.dueDate) : null;
+    const adminNotes = typeof req.body?.adminNotes === 'string' ? req.body.adminNotes.trim() : '';
+
+    if (!title || title.length > 180) return res.status(400).json({ success: false, message: 'Add a project name (up to 180 characters).' });
+    if (!clientName || clientName.length > 120) return res.status(400).json({ success: false, message: 'Add the client’s name (up to 120 characters).' });
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) return res.status(400).json({ success: false, message: 'Enter a valid client email address.' });
+    if (summary.length > 12000 || adminNotes.length > 8000) return res.status(400).json({ success: false, message: 'Project details or internal notes are too long.' });
+    if (req.body?.dueDate && Number.isNaN(dueDate.getTime())) return res.status(400).json({ success: false, message: 'Enter a valid target date.' });
+
+    const confirmationSnapshot = { title, businessName, packageIntent, budget, timeline, dueDate: dueDate?.toISOString() || null, summary };
+    const { user, project, accountCreated, passwordSetupNeeded, invitationToken } = await prisma.$transaction(async tx => {
+      let linkedUser = await tx.user.findUnique({ where: { email } });
+      let createdAccount = false;
+      let setupToken = null;
+      if (linkedUser && ['admin', 'manager'].includes(linkedUser.role)) {
+        const accountError = new Error('That email belongs to an admin account. Use a client email address.');
+        accountError.code = 'ADMIN_EMAIL_NOT_CLIENT';
+        throw accountError;
+      }
+      if (!linkedUser) {
+        setupToken = crypto.randomBytes(32).toString('hex');
+        linkedUser = await tx.user.create({
+          data: {
+            name: clientName,
+            email,
+            password: await bcrypt.hash(crypto.randomBytes(48).toString('hex'), 12),
+            role: 'client',
+            isEmailVerified: false,
+            passwordResetToken: crypto.createHash('sha256').update(setupToken).digest('hex'),
+            passwordResetExpires: new Date(Date.now() + 24 * 60 * 60 * 1000),
+          },
+        });
+        createdAccount = true;
+      }
+      const needsPasswordSetup = createdAccount || !linkedUser.isEmailVerified;
+      if (needsPasswordSetup && !setupToken) {
+        setupToken = crypto.randomBytes(32).toString('hex');
+        linkedUser = await tx.user.update({
+          where: { id: linkedUser.id },
+          data: {
+            passwordResetToken: crypto.createHash('sha256').update(setupToken).digest('hex'),
+            passwordResetExpires: new Date(Date.now() + 24 * 60 * 60 * 1000),
+          },
+        });
+      }
+      const createdProject = await tx.projectRequest.create({
+        data: {
+          userId: linkedUser.id,
+          title,
+          businessName: businessName || null,
+          packageIntent: packageIntent || null,
+          budget: budget || null,
+          timeline: timeline || null,
+          dueDate,
+          summary: summary || null,
+          adminNotes: adminNotes || null,
+          serviceType: 'build',
+          status: 'in_review',
+          source: 'admin_created',
+          clientConfirmationStatus: 'pending',
+          clientConfirmationSnapshot: confirmationSnapshot,
+        },
+        include: projectRequestInclude,
+      });
+      return { user: linkedUser, project: createdProject, accountCreated: createdAccount, passwordSetupNeeded: needsPasswordSetup, invitationToken: setupToken };
+    });
+    const safeProject = {
+      ...project,
+      user: project.user ? {
+        id: project.user.id,
+        name: project.user.name,
+        email: project.user.email,
+        country: project.user.country,
+        defaultCurrency: project.user.defaultCurrency,
+        accountType: project.user.accountType,
+        billingRegion: project.user.billingRegion,
+      } : null,
+    };
+
+    try {
+      await recordProjectEvent(project.id, 'admin_project_created', 'The team added this project after an in-person planning meeting.', {
+        source: 'admin_created',
+        clientConfirmationStatus: 'pending',
+      });
+    } catch (eventError) {
+      logger.warn('ADMIN_PROJECT_CREATED_EVENT_NOT_RECORDED', { projectRequestId: project.id, error: eventError.message });
+    }
+    notifyUser(user.id, 'project_request_updated', { request: safeProject });
+    notifyAdmins('project_request_updated', { request: safeProject });
+
+    let invitationSent = false;
+    if (passwordSetupNeeded && invitationToken) {
+      const frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:3000').replace(/\/$/, '');
+      const invitationResult = await notify('reset-password', {
+        to: user.email,
+        resetUrl: `${frontendUrl}/reset-password?token=${encodeURIComponent(invitationToken)}&setup=true`,
+      });
+      invitationSent = invitationResult?.sent === true;
+      if (!invitationSent) logger.warn('ADMIN_CREATED_CLIENT_INVITATION_NOT_SENT', { userId: user.id, reason: invitationResult?.reason || 'unknown_reason' });
+    }
+
+    return res.status(201).json({
+      success: true,
+      data: safeProject,
+      accountCreated,
+      passwordSetupNeeded,
+      invitationSent,
+      message: passwordSetupNeeded
+        ? (invitationSent ? 'Project created and a secure password setup link was emailed to the client.' : 'Project created, but the password setup email could not be sent. Check email notifications and resend the link.')
+        : 'Project added to the existing client account.',
+    });
+  } catch (error) {
+    if (error?.code === 'ADMIN_EMAIL_NOT_CLIENT') return res.status(409).json({ success: false, message: error.message });
+    if (error?.code === 'P2002') return res.status(409).json({ success: false, message: 'A client account with that email was created just now. Retry to add the project to it.' });
+    logger.error('CREATE_ADMIN_BUILD_PROJECT_ERROR:', error);
+    return res.status(500).json({ success: false, message: 'Could not create the build project.' });
+  }
+};
+
+exports.sendClientPasswordSetup = async (req, res) => {
+  try {
+    const user = await prisma.user.findUnique({ where: { id: req.params.id }, select: { id: true, email: true, role: true } });
+    if (!user || ['admin', 'manager'].includes(user.role)) return res.status(404).json({ success: false, message: 'Client account not found.' });
+    const token = crypto.randomBytes(32).toString('hex');
+    await prisma.user.update({
+      where: { id: user.id },
+      data: {
+        passwordResetToken: crypto.createHash('sha256').update(token).digest('hex'),
+        passwordResetExpires: new Date(Date.now() + 24 * 60 * 60 * 1000),
+      },
+    });
+    const frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:3000').replace(/\/$/, '');
+    const result = await notify('reset-password', { to: user.email, resetUrl: `${frontendUrl}/reset-password?token=${encodeURIComponent(token)}&setup=true` });
+    if (!result?.sent) return res.status(503).json({ success: false, message: 'The password setup email could not be sent. Check the email notification settings and try again.' });
+    return res.json({ success: true, message: 'A fresh password setup link was emailed to the client.' });
+  } catch (error) {
+    logger.error('SEND_CLIENT_PASSWORD_SETUP_ERROR:', error);
+    return res.status(500).json({ success: false, message: 'Could not send the password setup link.' });
+  }
+};
+
+exports.updateAdminMeetingDetails = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const existing = await prisma.projectRequest.findFirst({
+      where: { id, serviceType: 'build', source: 'admin_created', clientConfirmationStatus: 'changes_requested' },
+      select: { id: true, userId: true },
+    });
+    if (!existing) return res.status(409).json({ success: false, message: 'This project is not waiting for a meeting-notes correction.' });
+
+    const title = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
+    const businessName = typeof req.body?.businessName === 'string' ? req.body.businessName.trim() : '';
+    const packageIntent = typeof req.body?.packageIntent === 'string' ? req.body.packageIntent.trim() : '';
+    const budget = typeof req.body?.budget === 'string' ? req.body.budget.trim() : '';
+    const timeline = typeof req.body?.timeline === 'string' ? req.body.timeline.trim() : '';
+    const summary = typeof req.body?.summary === 'string' ? req.body.summary.trim() : '';
+    const dueDate = req.body?.dueDate ? new Date(req.body.dueDate) : null;
+    if (!title || title.length > 180 || summary.length > 12000) return res.status(400).json({ success: false, message: 'Add a project name and meeting notes within the allowed length.' });
+    if (req.body?.dueDate && Number.isNaN(dueDate.getTime())) return res.status(400).json({ success: false, message: 'Enter a valid target date.' });
+
+    const updated = await prisma.projectRequest.update({
+      where: { id },
+      data: {
+        title,
+        businessName: businessName || null,
+        packageIntent: packageIntent || null,
+        budget: budget || null,
+        timeline: timeline || null,
+        dueDate,
+        summary,
+        clientConfirmationSnapshot: { title, businessName, packageIntent, budget, timeline, dueDate: dueDate?.toISOString() || null, summary },
+        clientConfirmationStatus: 'pending',
+        clientConfirmedAt: null,
+        clientCorrectionRequestedAt: null,
+      },
+      include: projectRequestInclude,
+    });
+    try {
+      await recordProjectEvent(id, 'meeting_details_updated', 'The team updated the meeting record. Please review the revised details.', { clientConfirmationStatus: 'pending' });
+    } catch (eventError) {
+      logger.warn('MEETING_DETAILS_UPDATED_EVENT_NOT_RECORDED', { projectRequestId: id, error: eventError.message });
+    }
+    notifyUser(existing.userId, 'project_request_updated', { request: updated });
+    notifyAdmins('project_request_updated', { request: updated });
+    return res.json({ success: true, data: updated, message: 'Updated notes sent to the client for confirmation.' });
+  } catch (error) {
+    logger.error('UPDATE_ADMIN_MEETING_DETAILS_ERROR:', error);
+    return res.status(500).json({ success: false, message: 'Could not update the meeting notes.' });
+  }
+};
+
 exports.getProjectRequests = async (req, res) => {
   try {
     const { status } = req.query;
@@ -1932,6 +2136,7 @@ exports.updateProjectRequest = async (req, res) => {
       finalPaymentConfirmedAt,
       adminNotes,
       clientNotes,
+      dueDate,
       packageIntent,
       timeline,
       budget,
@@ -1954,10 +2159,14 @@ exports.updateProjectRequest = async (req, res) => {
         status: true,
         stagingUrl: true,
         stagingReviewStatus: true,
-        handoffIssuesReportedAt: true
+        handoffIssuesReportedAt: true,
+        source: true,
+        clientConfirmationStatus: true,
+        clientConfirmationSnapshot: true
       }
     });
     if (!currentTerms) return res.status(404).json({ success: false, message: 'Build request not found.' });
+    if (dueDate !== undefined && dueDate && Number.isNaN(new Date(dueDate).getTime())) return res.status(400).json({ success: false, message: 'Enter a valid project target date.' });
     const acceptedQuote = await prisma.projectQuoteVersion.findFirst({
       where: { projectRequestId: id, status: 'accepted' },
       orderBy: { version: 'desc' },
@@ -2188,6 +2397,18 @@ exports.updateProjectRequest = async (req, res) => {
     if (depositAmount !== undefined) data.depositAmount = depositAmount === '' || depositAmount === null ? null : Number(depositAmount);
     if (totalAgreedAmount !== undefined) data.totalAgreedAmount = totalAgreedAmount === '' || totalAgreedAmount === null ? null : Number(totalAgreedAmount);
     if (paymentDueDate !== undefined) data.paymentDueDate = paymentDueDate ? new Date(paymentDueDate) : null;
+    if (dueDate !== undefined) {
+      data.dueDate = dueDate ? new Date(dueDate) : null;
+      if (currentTerms.source === 'admin_created') {
+        const priorSnapshot = currentTerms.clientConfirmationSnapshot && typeof currentTerms.clientConfirmationSnapshot === 'object'
+          ? currentTerms.clientConfirmationSnapshot : {};
+        data.clientConfirmationSnapshot = { ...priorSnapshot, dueDate: dueDate ? new Date(dueDate).toISOString() : null };
+        if (currentTerms.clientConfirmationStatus === 'confirmed') {
+          data.clientConfirmationStatus = 'pending';
+          data.clientConfirmedAt = null;
+        }
+      }
+    }
     if (paymentInstructions !== undefined) data.paymentInstructions = paymentInstructions;
     if (productionMode !== undefined) {
       if (!productionModes.includes(productionMode)) {

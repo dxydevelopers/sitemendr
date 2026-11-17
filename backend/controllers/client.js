@@ -103,6 +103,12 @@ const mapProjectRequestForClient = (request) => {
     budget: request.budget,
     timeline: request.timeline,
     summary: request.summary,
+    source: request.source,
+    clientConfirmationStatus: request.clientConfirmationStatus,
+    clientConfirmationSnapshot: request.clientConfirmationSnapshot,
+    clientConfirmedAt: request.clientConfirmedAt,
+    clientCorrectionRequestedAt: request.clientCorrectionRequestedAt,
+    dueDate: request.dueDate,
     priority: request.priority,
     quotedAmount: request.quotedAmount,
     quoteCurrency: request.quoteCurrency,
@@ -1733,6 +1739,82 @@ exports.respondToBriefClarification = async (req, res) => {
       success: false,
       message: 'Failed to send brief clarification'
     });
+  }
+};
+
+exports.respondToAdminMeetingConfirmation = async (req, res) => {
+  try {
+    const userId = req.user.userId;
+    const { requestId } = req.params;
+    const action = req.body?.action;
+    const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+    if (!['confirm', 'changes_requested'].includes(action)) return res.status(400).json({ success: false, message: 'Choose confirm or request a correction.' });
+    if (action === 'changes_requested' && (!message || message.length > 2000)) return res.status(400).json({ success: false, message: 'Describe the correction (up to 2000 characters).' });
+
+    const request = await prisma.projectRequest.findFirst({
+      where: { id: requestId, userId, serviceType: 'build', source: 'admin_created' },
+      select: { id: true, clientConfirmationStatus: true },
+    });
+    if (!request) return res.status(404).json({ success: false, message: 'Meeting notes not found.' });
+    if (request.clientConfirmationStatus !== 'pending') return res.status(409).json({ success: false, message: 'These meeting notes have already been responded to.' });
+
+    const updated = await prisma.$transaction(async tx => {
+      const result = await tx.projectRequest.updateMany({
+        where: { id: requestId, userId, clientConfirmationStatus: 'pending' },
+        data: action === 'confirm'
+          ? { clientConfirmationStatus: 'confirmed', clientConfirmedAt: new Date() }
+          : { clientConfirmationStatus: 'changes_requested', clientCorrectionRequestedAt: new Date() },
+      });
+      if (!result.count) {
+        const conflict = new Error('These meeting notes have already been responded to.');
+        conflict.code = 'MEETING_CONFIRMATION_ALREADY_RECORDED';
+        throw conflict;
+      }
+      if (action === 'changes_requested') {
+        await tx.projectConversationMessage.create({
+          data: { projectRequestId: requestId, senderId: userId, senderRole: 'client', kind: 'message', message, readByAdmin: false, readByClient: true },
+        });
+      }
+      return tx.projectRequest.findUnique({ where: { id: requestId } });
+    });
+
+    const messageRows = action === 'changes_requested' ? await prisma.$queryRawUnsafe(
+      `SELECT ${projectConversationSelect} FROM "ProjectConversationMessage" WHERE "projectRequestId" = $1 AND "senderId" = $2 ORDER BY "createdAt" DESC LIMIT 1`,
+      requestId, userId
+    ) : [];
+    if (messageRows[0]) notifyAdmins('project_conversation_message', { requestId, message: messageRows[0] });
+    const [adminProject, clientProject] = await Promise.all([
+      prisma.projectRequest.findUnique({
+        where: { id: requestId },
+        include: {
+          user: { select: { id: true, name: true, email: true, country: true, defaultCurrency: true, accountType: true, billingRegion: true } },
+          assessment: { select: { id: true, responses: true, results: true, status: true, createdAt: true } },
+          buildMilestones: { orderBy: { order: 'asc' } },
+          studioTasks: { orderBy: [{ area: 'asc' }, { order: 'asc' }, { createdAt: 'asc' }] },
+          studioLinks: { orderBy: { createdAt: 'desc' } },
+          studioBlockers: { orderBy: { createdAt: 'desc' } },
+          studioUpdates: { orderBy: { createdAt: 'desc' }, take: 20 },
+          quoteVersions: { orderBy: { version: 'desc' }, take: 10 },
+        },
+      }),
+      prisma.projectRequest.findUnique({
+        where: { id: requestId },
+        include: {
+          assessment: { select: { id: true, status: true, createdAt: true, results: true, responses: true } },
+          buildMilestones: { orderBy: { order: 'asc' } },
+          studioLinks: { where: { type: { in: ['preview', 'design'] } }, orderBy: { createdAt: 'desc' } },
+          studioUpdates: { where: { visibility: 'client' }, orderBy: { createdAt: 'desc' }, take: 10 },
+          quoteVersions: { orderBy: { version: 'desc' }, take: 10 },
+        },
+      }),
+    ]);
+    if (adminProject) notifyAdmins('project_request_updated', { request: adminProject });
+    if (clientProject) notifyUser(userId, 'project_request_updated', { request: mapProjectRequestForClient(clientProject) });
+    return res.json({ success: true, data: updated, message: action === 'confirm' ? 'Meeting notes confirmed.' : 'Correction sent to the team.' });
+  } catch (error) {
+    if (error?.code === 'MEETING_CONFIRMATION_ALREADY_RECORDED') return res.status(409).json({ success: false, message: error.message });
+    logger.error('RESPOND_TO_ADMIN_MEETING_CONFIRMATION_ERROR:', error);
+    return res.status(500).json({ success: false, message: 'Could not save your response.' });
   }
 };
 

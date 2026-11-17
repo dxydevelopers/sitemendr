@@ -11,6 +11,9 @@ export const normalizeDashboardTab = (tab?: string | null) => {
     workspaces: 'dashboard',
     account: 'settings',
     booking: 'dashboard',
+    // Keep old project URLs usable after the build journey moves into My Sites.
+    projects: 'mysites',
+    'projects-hub': 'mysites',
   };
 
   return tab ? groupOnlyTabs[tab] || tab : 'dashboard';

@@ -1,4 +1,15 @@
+require('dotenv').config();
 const { PrismaClient } = require('@prisma/client');
+
+const databaseUrl = process.env.DATABASE_URL;
+if (!databaseUrl) {
+  console.error('DATABASE_URL is required to apply the ProjectRequest schema.');
+  process.exit(1);
+}
+if (!process.argv.includes('--confirm')) {
+  console.error('This changes the configured database. Re-run with -- --confirm after verifying DATABASE_URL.');
+  process.exit(1);
+}
 
 const prisma = new PrismaClient();
 
@@ -54,6 +65,12 @@ const statements = [
 `ALTER TABLE "ProjectRequest" ADD COLUMN IF NOT EXISTS "paymentDueDate" TIMESTAMP(3)`,
 `ALTER TABLE "ProjectRequest" ADD COLUMN IF NOT EXISTS "paymentInstructions" TEXT`,
 `ALTER TABLE "ProjectRequest" ADD COLUMN IF NOT EXISTS "paymentConfirmedAt" TIMESTAMP(3)`,
+`ALTER TABLE "ProjectRequest" ADD COLUMN IF NOT EXISTS "source" TEXT NOT NULL DEFAULT 'client_submitted'`,
+`ALTER TABLE "ProjectRequest" ADD COLUMN IF NOT EXISTS "clientConfirmationStatus" TEXT NOT NULL DEFAULT 'not_required'`,
+`ALTER TABLE "ProjectRequest" ADD COLUMN IF NOT EXISTS "clientConfirmationSnapshot" JSONB`,
+`ALTER TABLE "ProjectRequest" ADD COLUMN IF NOT EXISTS "clientConfirmedAt" TIMESTAMP(3)`,
+`ALTER TABLE "ProjectRequest" ADD COLUMN IF NOT EXISTS "clientCorrectionRequestedAt" TIMESTAMP(3)`,
+`ALTER TABLE "ProjectRequest" ADD COLUMN IF NOT EXISTS "dueDate" TIMESTAMP(3)`,
 `ALTER TABLE "ProjectRequest" ADD COLUMN IF NOT EXISTS "stagingUrl" TEXT`,
 `ALTER TABLE "ProjectRequest" ADD COLUMN IF NOT EXISTS "stagingNotes" TEXT`,
 `ALTER TABLE "ProjectRequest" ADD COLUMN IF NOT EXISTS "stagingReviewStatus" TEXT NOT NULL DEFAULT 'not_sent'`,
@@ -123,6 +140,8 @@ END $$;
 ];
 
 async function main() {
+  const url = new URL(databaseUrl);
+  console.log(`Applying ProjectRequest schema to ${url.hostname}/${url.pathname.slice(1)}.`);
   for (const statement of statements) {
     await prisma.$executeRawUnsafe(statement);
   }

@@ -90,6 +90,12 @@ export interface ClientProject {
   budget?: string;
   timeline?: string;
   summary?: string;
+  source?: 'client_submitted' | 'admin_created' | string;
+  clientConfirmationStatus?: 'not_required' | 'pending' | 'confirmed' | 'changes_requested' | string;
+  clientConfirmationSnapshot?: Record<string, unknown> | null;
+  clientConfirmedAt?: string | null;
+  clientCorrectionRequestedAt?: string | null;
+  dueDate?: string | null;
   priority?: string;
   quotedAmount?: number;
   quoteCurrency?: string;

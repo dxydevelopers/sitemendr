@@ -35,21 +35,23 @@ import SiteDomain from './SiteDomain';
 import SiteBilling from './SiteBilling';
 import AddonMarketplace from '../dashboard/AddonMarketplace';
 import { normalizeBuildStatus } from './utils';
+import ClientBuildJourney from './ClientBuildJourney';
 
 const PerformanceAudit = dynamic(() => import('../dashboard/PerformanceAudit'), { ssr: false });
 const SupportTickets = dynamic(() => import('../dashboard/SupportTickets'), { ssr: false });
 
-export type RoomView = 'overview' | 'domain' | 'addons' | 'billing' | 'performance' | 'support';
+export type RoomView = 'overview' | 'build' | 'domain' | 'addons' | 'billing' | 'performance' | 'support';
 
 const ROOM_TABS: { id: RoomView; label: string }[] = [
   { id: 'overview', label: 'Overview' },
+  { id: 'build', label: 'Build journey' },
   { id: 'domain', label: 'Domain' },
   { id: 'addons', label: 'Add-ons' },
   { id: 'billing', label: 'Billing' },
   { id: 'performance', label: 'Performance' },
   { id: 'support', label: 'Support' },
 ];
-const DEVELOPMENT_TABS: { id: RoomView; label: string }[] = ROOM_TABS.filter(tab => ['overview', 'domain'].includes(tab.id));
+const DEVELOPMENT_TABS: { id: RoomView; label: string }[] = ROOM_TABS.filter(tab => ['overview', 'build', 'domain'].includes(tab.id));
 
 function UnderlineTabs({ active, onChange, tabs = ROOM_TABS }: { active: RoomView; onChange: (v: RoomView) => void; tabs?: { id: RoomView; label: string }[] }) {
   return (
@@ -125,6 +127,7 @@ export default function SiteRoom({
   onOpenBuildJourney,
   onOpenRepairJourney,
   onOpenPerformance,
+  onStartBuild,
   view,
   onChangeView,
 }: {
@@ -136,6 +139,7 @@ export default function SiteRoom({
   onOpenBuildJourney: (projectRequestId: string) => void;
   onOpenRepairJourney: (projectRequestId: string) => void;
   onOpenPerformance: (siteId: string) => void;
+  onStartBuild: () => void;
   view: RoomView;
   onChangeView: (v: RoomView) => void;
 }) {
@@ -157,14 +161,19 @@ export default function SiteRoom({
       ? 'The build is complete. Domain setup and site tools unlock after you accept the handoff and complete the agreed payment.'
       : 'Your build is linked here so you can follow its progress. Domain setup and the other site tools unlock after handoff acceptance and payment closeout.';
   const visibleTabs = siteIsReadOnly ? DEVELOPMENT_TABS : ROOM_TABS;
-  const visibleView = visibleTabs.some(tab => tab.id === view) ? view : 'overview';
+  const siteTabs = linkedBuildRequest ? visibleTabs : visibleTabs.filter(tab => tab.id !== 'build');
+  const visibleView = siteTabs.some(tab => tab.id === view) ? view : 'overview';
 
   const openBuildJourney = () => {
     if (!linkedBuildRequest) return;
     dashboard.setSelectedProjectId(linkedBuildRequest.id);
     dashboard.setActiveBuildChapter(null);
-    dashboard.router.push('/dashboard?tab=projects');
+    dashboard.router.push(`/dashboard?tab=mysites&site=${encodeURIComponent(site.id)}&view=build`);
   };
+
+  useEffect(() => {
+    if (visibleView === 'build' && linkedBuildRequest) dashboard.setSelectedProjectId(linkedBuildRequest.id);
+  }, [visibleView, linkedBuildRequest?.id, dashboard.setSelectedProjectId]);
 
   useEffect(() => {
     if (view !== 'performance' || siteIsReadOnly) return;
@@ -238,10 +247,12 @@ export default function SiteRoom({
   </section>
   )}
 
-  <UnderlineTabs active={visibleView} onChange={onChangeView} tabs={visibleTabs} />
+  <UnderlineTabs active={visibleView} onChange={onChangeView} tabs={siteTabs} />
 
   <div className="pt-2">
   {visibleView === 'overview' && <OverviewTab site={site} />}
+
+  {visibleView === 'build' && linkedBuildRequest && <ClientBuildJourney dashboard={dashboard} onStartRequest={onStartBuild} embedded projectId={linkedBuildRequest.id} />}
 
   {visibleView === 'domain' && (
   <SiteDomain site={site} domains={siteDomains} dashboard={dashboard} />

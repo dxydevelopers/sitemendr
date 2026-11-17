@@ -800,6 +800,12 @@ class ApiClient {
     });
   }
 
+  async respondToAdminMeetingConfirmation(requestId: string, data: { action: 'confirm' | 'changes_requested'; message?: string }) {
+    return this.request<{ success: boolean; message: string; data?: Record<string, unknown> }>(`/client/project-requests/${requestId}/meeting-confirmation`, {
+      method: 'POST', body: JSON.stringify(data),
+    });
+  }
+
   async respondToStagingReview(requestId: string, action: 'approve' | 'changes', message = '') {
     return this.request<{ success: boolean; message: string; data?: unknown }>(`/client/project-requests/${requestId}/staging-review`, {
       method: 'POST',
@@ -1503,7 +1509,23 @@ class ApiClient {
   }
 
   async getAdminProjectRequests(serviceType: 'build' | 'performance' | 'repair' = 'build') {
-    return this.request(`/admin/project-requests?serviceType=${serviceType}`);
+    return this.request(`/admin/project-requests?serviceType=${serviceType}&limit=200`);
+  }
+
+  async createAdminBuildProject(data: Record<string, unknown>) {
+    return this.request<{ success: boolean; data?: Record<string, unknown>; accountCreated?: boolean; passwordSetupNeeded?: boolean; invitationSent?: boolean; message?: string }>('/admin/project-requests', {
+      method: 'POST', body: JSON.stringify(data),
+    });
+  }
+
+  async updateAdminMeetingDetails(projectId: string, data: Record<string, unknown>) {
+    return this.request<{ success: boolean; data?: Record<string, unknown>; message?: string }>(`/admin/project-requests/${projectId}/meeting-details`, {
+      method: 'PUT', body: JSON.stringify(data),
+    });
+  }
+
+  async sendAdminClientPasswordSetup(userId: string) {
+    return this.request<{ success: boolean; message?: string }>(`/admin/users/${userId}/password-setup`, { method: 'POST' });
   }
 
   async setRepairDiagnosisFee(requestId: string, data: Record<string, unknown>) {

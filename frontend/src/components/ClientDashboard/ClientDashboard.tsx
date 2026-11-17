@@ -13,7 +13,7 @@ import dynamic from 'next/dynamic';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
   BarChart3, Rocket, MessageSquare, CreditCard, BookOpen, LifeBuoy, Terminal,
-  Zap, Globe, ArrowLeft, FileText, ShoppingBag, LogOut, User,
+  Zap, Globe, ArrowLeft, ShoppingBag, LogOut, User,
   Bell, Settings, Plus, Menu, X, PanelLeftClose, PanelLeftOpen, Wrench,
 } from 'lucide-react';
 import { useClientDashboard } from './useClientDashboard';
@@ -128,8 +128,7 @@ export default function ClientDashboard({ onLogout, initialTab }: ClientDashboar
 
   const mainNav: DashboardNavItem[] = [
   { id: 'dashboard', label: 'Home', icon: <BarChart3 className="w-5 h-5" /> },
-  { id: 'projects-hub', label: 'Projects', icon: <FileText className="w-5 h-5" />, count: projects.length },
-  { id: 'mysites', label: 'My Sites', icon: <Globe className="w-5 h-5" />, count: liveSites.length },
+  { id: 'mysites', label: 'My Sites', icon: <Globe className="w-5 h-5" />, count: projects.length },
   ];
   const manageNav: DashboardNavItem[] = [
   { id: 'business', label: 'Merchant', icon: <ShoppingBag className="w-5 h-5" /> },
@@ -163,19 +162,45 @@ export default function ClientDashboard({ onLogout, initialTab }: ClientDashboar
 
   const mySiteId = activeTab === 'mysites' ? searchParams.get('site') : null;
   const currentSite = mySiteId ? projects.find(project => project.id === mySiteId) : undefined;
+  const currentBuildRequest = currentSite?.recordType === 'request'
+    ? currentSite
+    : currentSite?.canManageSite === false
+      ? projects.find(project => project.recordType === 'request' && project.subscriptionId === currentSite.id)
+      : undefined;
   const mySiteView = ((activeTab === 'mysites' ? searchParams.get('view') : null) as RoomView | null) || 'overview';
   const openSite = (siteId: string) => {
+  const selected = projects.find(project => project.id === siteId);
+  const buildRequest = selected?.recordType === 'request'
+    ? selected
+    : selected?.canManageSite === false
+      ? projects.find(project => project.recordType === 'request' && (project.id === selected.id || project.subscriptionId === selected.id))
+      : undefined;
+  setSelectedProjectId(buildRequest?.id || (selected?.canManageSite === false ? selected.id : null));
+  setActiveBuildChapter(null);
   const params = new URLSearchParams(searchParams.toString());
   params.set('site', siteId);
   params.set('view', 'overview');
   router.push(`${pathname}?${params.toString()}`);
   };
+  useEffect(() => {
+    if (activeTab !== 'mysites' || !mySiteId) return;
+    const selected = projects.find(project => project.id === mySiteId);
+    if (!selected) return;
+    const buildRequest = selected.recordType === 'request'
+      ? selected
+      : selected.canManageSite === false
+        ? projects.find(project => project.recordType === 'request' && (project.id === selected.id || project.subscriptionId === selected.id))
+        : undefined;
+    setSelectedProjectId(buildRequest?.id || (selected.canManageSite === false ? selected.id : null));
+  }, [activeTab, mySiteId, projects, setSelectedProjectId]);
   const changeSiteView = (view: RoomView) => {
   const params = new URLSearchParams(searchParams.toString());
   params.set('view', view);
   router.push(`${pathname}?${params.toString()}`);
   };
   const closeSite = () => {
+  setSelectedProjectId(null);
+  setActiveBuildChapter(null);
   const params = new URLSearchParams(searchParams.toString());
   params.delete('site');
   params.delete('view');
@@ -183,7 +208,7 @@ export default function ClientDashboard({ onLogout, initialTab }: ClientDashboar
   };
 
   const navGroups: Record<string, string[]> = {
-  'projects-hub': ['projects-hub', 'projects', 'domains', 'editor', 'audit'],
+  mysites: ['mysites', 'projects-hub', 'projects', 'domains', 'editor', 'audit'],
   business: ['business', 'ecommerce', 'addons'],
   support: ['support', 'messages', 'tickets', 'resources'],
   'settings-hub': ['settings-hub', 'billing', 'settings'],
@@ -193,7 +218,7 @@ export default function ClientDashboard({ onLogout, initialTab }: ClientDashboar
   // key here is a top-level destination (a sidebar icon's own screen) and
   // gets no back button at all — only tabs one level below a list do.
   const drillParent: Record<string, string> = {
-  projects: 'projects-hub', audit: 'projects-hub', editor: 'projects-hub', domains: 'projects-hub',
+  projects: 'mysites', 'projects-hub': 'mysites', audit: 'mysites', editor: 'mysites', domains: 'mysites',
   ecommerce: 'business', addons: 'business',
   messages: 'support', tickets: 'support', resources: 'support',
   billing: 'settings-hub', settings: 'settings-hub',
@@ -233,7 +258,11 @@ export default function ClientDashboard({ onLogout, initialTab }: ClientDashboar
   const openBuildJourneyFromBilling = (projectRequestId: string) => {
   setSelectedProjectId(projectRequestId);
   setActiveBuildChapter(null);
-  openTab('projects');
+  const params = new URLSearchParams(searchParams.toString());
+  params.set('tab', 'mysites');
+  params.set('site', projectRequestId);
+  params.set('view', 'overview');
+  router.push(`/dashboard?${params.toString()}`);
   };
   const openRepairJourneyFromBilling = (projectRequestId: string) => {
   setActiveTab('repair');
@@ -464,27 +493,14 @@ export default function ClientDashboard({ onLogout, initialTab }: ClientDashboar
   />
   )}
 
-  {activeTab === 'projects-hub' && (
-  <div className="animate-fade-in w-full min-w-0">
-  <DrillList
-  items={[
-  { id: 'projects', label: 'Build journey', meta: `${projects.length} project${projects.length === 1 ? '' : 's'}` },
-  { id: 'audit', label: 'Performance', meta: 'Site health and recommendations' },
-  { id: 'editor', label: 'Editor', meta: 'Edit page content' },
-  { id: 'domains', label: 'Domains', meta: `${domains.length} connected` },
-  ]}
-  onSelect={openTab}
-  />
-  </div>
-  )}
-
   {activeTab === 'business' && <ClientMerchant onOpenTab={openTab} />}
-
-  {activeTab === 'projects' && <ClientBuildJourney dashboard={dashboard} onStartRequest={() => setShowProjectRequestModal(true)} />}
 
   {activeTab === 'mysites' && (
   mySiteId ? (
   currentSite ? (
+  currentSite.recordType === 'request' || currentSite.canManageSite === false ? (
+  <ClientBuildJourney dashboard={dashboard} onStartRequest={() => setShowProjectRequestModal(true)} embedded projectId={currentBuildRequest?.id || currentSite.id} />
+  ) : (
   <SiteRoom
   site={currentSite}
   dashboard={dashboard}
@@ -494,14 +510,16 @@ export default function ClientDashboard({ onLogout, initialTab }: ClientDashboar
   onOpenBuildJourney={openBuildJourneyFromBilling}
   onOpenRepairJourney={openRepairJourneyFromBilling}
   onOpenPerformance={openPerformanceFromBilling}
+  onStartBuild={() => setShowProjectRequestModal(true)}
   view={mySiteView}
   onChangeView={changeSiteView}
   />
+  )
   ) : (
   <div className="animate-fade-in text-sm font-semibold text-white/50">Site not found.</div>
   )
   ) : (
-  <MySites projects={projects} onOpenSite={openSite} />
+  <MySites projects={projects} onOpenSite={openSite} onStartRequest={() => setShowProjectRequestModal(true)} />
   )
   )}
 
@@ -571,7 +589,7 @@ export default function ClientDashboard({ onLogout, initialTab }: ClientDashboar
   <AssessmentQuestionnaire
   isOpen={showProjectRequestModal}
   onClose={() => setShowProjectRequestModal(false)}
-  onComplete={() => { setShowProjectRequestModal(false); setSelectedProjectId(null); openTab('projects'); fetchData(); }}
+  onComplete={() => { setShowProjectRequestModal(false); setSelectedProjectId(null); openTab('mysites'); fetchData(); }}
   />
   )}
 

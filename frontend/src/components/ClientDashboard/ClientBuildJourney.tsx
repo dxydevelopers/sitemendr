@@ -15,6 +15,7 @@
 
 import { useState } from 'react';
 import Image from 'next/image';
+import { apiClient } from '@/lib/api';
 import {
   ArrowLeft, ChevronRight, Sparkles, Check, TriangleAlert, MessageSquare,
   CircleDollarSign, ExternalLink, Send, Loader2, CreditCard, X,
@@ -30,10 +31,15 @@ import type { UseClientDashboardReturn } from './useClientDashboard';
 interface ClientBuildJourneyProps {
   dashboard: UseClientDashboardReturn;
   onStartRequest: () => void;
+  embedded?: boolean;
+  projectId?: string;
 }
 
-export default function ClientBuildJourney({ dashboard, onStartRequest }: ClientBuildJourneyProps) {
+export default function ClientBuildJourney({ dashboard, onStartRequest, embedded = false, projectId }: ClientBuildJourneyProps) {
   const [acceptedQuoteTermsId, setAcceptedQuoteTermsId] = useState('');
+  const [meetingCorrection, setMeetingCorrection] = useState('');
+  const [meetingResponseBusy, setMeetingResponseBusy] = useState(false);
+  const [meetingResponseMessage, setMeetingResponseMessage] = useState('');
   const {
   projects, selectedProjectId, setSelectedProjectId, activeBuildChapter, setActiveBuildChapter,
   user, quoteMessage, setQuoteMessage, quoteSubmitting, handleQuoteResponse,
@@ -58,10 +64,11 @@ export default function ClientBuildJourney({ dashboard, onStartRequest }: Client
   const isProjectRequest = (project?: ClientProject | null) =>
   Boolean(project && (project.recordType === 'request' || requestStatuses.includes(project.status)));
 
-  const selectedProjectRecord = selectedProjectId
-  ? projects.find(p => p.id === selectedProjectId) || null
+  const activeProjectId = embedded ? projectId || selectedProjectId : selectedProjectId;
+  const selectedProjectRecord = activeProjectId
+  ? projects.find(p => p.id === activeProjectId) || null
   : projects[0] || null;
-  const currentBuildRecord = selectedProjectRecord || projects[0] || null;
+  const currentBuildRecord = selectedProjectRecord || (activeProjectId ? null : projects[0] || null);
   const currentBuildStatus = normalizeBuildStatus(currentBuildRecord?.status);
   const hasPendingLifecycleRequest = reviewChatMessages.some(item => item.eventData?.lifecycleStatus === 'pending' && ['pause', 'cancel'].includes(String(item.eventData?.lifecycleType)));
   const cancellationConfirmedEvent = [...reviewChatMessages].reverse().find(item => item.eventData?.type === 'cancel_confirmed' && item.eventData?.lifecycleStatus === 'confirmed');
@@ -154,18 +161,26 @@ export default function ClientBuildJourney({ dashboard, onStartRequest }: Client
   const clientBriefNote = currentBuildRecord?.clientNotes?.trim() || '';
   const clientBriefNoteLower = clientBriefNote.toLowerCase();
   const clientBriefClarificationNote = currentBuildStatus === 'in_review'
-  ? clientBriefNote || 'The team is reviewing your brief and may need a few more details before Scope opens.' : '';
+  ? clientBriefNote.replace(/^Brief clarification requested\.\s*/i, '') || 'The team is reviewing your brief and may need a few more details before Scope opens.' : '';
   const hasSentBriefClarification = currentBuildStatus === 'in_review' && clientBriefNoteLower.includes('client sent brief clarification');
   const isBriefApprovedForScope = [
   'quote_ready', 'approved', 'payment_agreement', 'in_development', 'staging_review', 'launched', 'handoff', 'completed',
   ].includes(currentBuildStatus);
-  const hasBriefClarification = currentBuildStatus === 'in_review' && !hasSentBriefClarification;
+  const isAdminRecordedMeeting = currentBuildRecord?.source === 'admin_created';
+  const hasAdminRequestedClarification = isAdminRecordedMeeting && currentBuildRecord?.clientNotes?.startsWith('Brief clarification requested.');
+  const hasBriefClarification = currentBuildStatus === 'in_review' && !hasSentBriefClarification && (!isAdminRecordedMeeting || hasAdminRequestedClarification);
   const clientBriefState = isBriefApprovedForScope
   ? { label: 'Brief approved', tone: 'open', detail: 'Scope is open. Review the proposal and next decision there.' }
+  : hasBriefClarification
+  ? { label: 'Brief update requested', tone: 'action', detail: 'Answer the requested questions so the team can continue.' }
+  : isAdminRecordedMeeting && currentBuildRecord?.clientConfirmationStatus === 'pending'
+  ? { label: 'Meeting notes to confirm', tone: 'action', detail: 'Check the details recorded from your planning meeting.' }
+  : isAdminRecordedMeeting && currentBuildRecord?.clientConfirmationStatus === 'changes_requested'
+  ? { label: 'Correction sent', tone: 'review', detail: 'The team will review your meeting notes correction.' }
+  : isAdminRecordedMeeting && currentBuildRecord?.clientConfirmationStatus === 'confirmed'
+  ? { label: 'Meeting notes confirmed', tone: 'review', detail: 'Your project details are saved while the team prepares the next step.' }
   : hasSentBriefClarification
   ? { label: 'Brief details sent', tone: 'review', detail: 'Your update has been sent to the team.' }
-  : hasBriefClarification
-  ? { label: 'Brief update requested', tone: 'action', detail: 'Answer the requested questions so the team can continue Scope.' }
   : { label: 'Brief in review', tone: 'review', detail: 'No action is needed from you right now.' };
   const clientBriefClarificationLines = clientBriefClarificationNote.split('\n').map(l => l.trim()).filter(Boolean);
   const clientBriefClarificationItems = clientBriefClarificationLines[0]?.toLowerCase().startsWith('please clarify:')
@@ -200,6 +215,10 @@ export default function ClientBuildJourney({ dashboard, onStartRequest }: Client
   { label: 'Timeline', value: currentBuildRecord?.timeline || 'Flexible' },
   { label: 'Priority', value: currentBuildRecord?.priority || 'Normal' },
   ];
+  const meetingSnapshot = currentBuildRecord?.clientConfirmationSnapshot || {};
+  const meetingConfirmationPending = isAdminRecordedMeeting && currentBuildRecord?.clientConfirmationStatus === 'pending';
+  const meetingCorrectionSent = isAdminRecordedMeeting && currentBuildRecord?.clientConfirmationStatus === 'changes_requested';
+  const meetingDetailsConfirmed = isAdminRecordedMeeting && currentBuildRecord?.clientConfirmationStatus === 'confirmed';
 
   const blockedBuildMilestones = currentBuildMilestones.filter(m => m.status === 'blocked');
   const buildMilestoneProgress = currentBuildMilestones.length
@@ -267,8 +286,35 @@ export default function ClientBuildJourney({ dashboard, onStartRequest }: Client
   handleBriefClarificationResponse(currentBuildRecord, lines);
   };
 
+  const respondToMeetingNotes = async (action: 'confirm' | 'changes_requested') => {
+    if (!currentBuildRecord || meetingResponseBusy) return;
+    if (action === 'changes_requested' && !meetingCorrection.trim()) return;
+    setMeetingResponseBusy(true);
+    setMeetingResponseMessage('');
+    try {
+      const response = await apiClient.respondToAdminMeetingConfirmation(currentBuildRecord.id, {
+        action,
+        ...(action === 'changes_requested' ? { message: meetingCorrection.trim() } : {}),
+      });
+      if (!response.success) throw new Error(response.message || 'Could not save your response.');
+      const data = response.data || {};
+      dashboard.setProjects(previous => previous.map(project => project.id === currentBuildRecord.id ? {
+        ...project,
+        clientConfirmationStatus: String(data.clientConfirmationStatus || (action === 'confirm' ? 'confirmed' : 'changes_requested')),
+        clientConfirmedAt: typeof data.clientConfirmedAt === 'string' ? data.clientConfirmedAt : action === 'confirm' ? new Date().toISOString() : project.clientConfirmedAt,
+        clientCorrectionRequestedAt: typeof data.clientCorrectionRequestedAt === 'string' ? data.clientCorrectionRequestedAt : action === 'changes_requested' ? new Date().toISOString() : project.clientCorrectionRequestedAt,
+      } : project));
+      setMeetingResponseMessage(response.message || (action === 'confirm' ? 'Meeting notes confirmed.' : 'Correction sent to the team.'));
+      if (action === 'changes_requested') setMeetingCorrection('');
+    } catch (error) {
+      setMeetingResponseMessage(error instanceof Error ? error.message : 'Could not save your response.');
+    } finally {
+      setMeetingResponseBusy(false);
+    }
+  };
+
   // ---------- LIST VIEW ----------
-  if (!selectedProjectId && projects.length === 0) {
+  if (!activeProjectId && projects.length === 0) {
   return (
   <div className="animate-fade-in">
   <BuildSummaryHeader averageProgress={averageProgress} projects={projects} onStartRequest={onStartRequest} />
@@ -288,7 +334,7 @@ export default function ClientBuildJourney({ dashboard, onStartRequest }: Client
   );
   }
 
-  if (!selectedProjectId) {
+  if (!activeProjectId) {
   return (
   <div className="animate-fade-in">
   <BuildSummaryHeader averageProgress={averageProgress} projects={projects} onStartRequest={onStartRequest} />
@@ -335,9 +381,9 @@ export default function ClientBuildJourney({ dashboard, onStartRequest }: Client
   <div className="animate-fade-in">
   <div className="px-5 pb-6 pt-0 sm:px-8 lg:px-10">
   <div className="flex items-center gap-4">
-  <button type="button" onClick={() => { setSelectedProjectId(null); setActiveBuildChapter(null); }} className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-white/70 transition hover:bg-white/10">
+  {!embedded && <button type="button" onClick={() => { setSelectedProjectId(null); setActiveBuildChapter(null); }} className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-white/70 transition hover:bg-white/10">
   <ArrowLeft className="h-4 w-4" />
-  </button>
+  </button>}
   <div className="grid h-12 w-12 shrink-0 place-items-center text-expert-green"><Check className="h-6 w-6" /></div>
   <div className="min-w-0">
   <p className="text-[10px] font-semibold text-white/30">{currentBuildPlanLabel}</p>
@@ -392,9 +438,9 @@ export default function ClientBuildJourney({ dashboard, onStartRequest }: Client
   <div className="px-5 pb-2 pt-0 sm:px-8 lg:px-10">
   <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
   <div className="flex min-w-0 items-center gap-4">
-  <button type="button" onClick={() => { setSelectedProjectId(null); setActiveBuildChapter(null); }} className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-white/70 transition hover:bg-white/10">
+  {!embedded && <button type="button" onClick={() => { setSelectedProjectId(null); setActiveBuildChapter(null); }} className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-white/70 transition hover:bg-white/10">
   <ArrowLeft className="h-4 w-4" />
-  </button>
+  </button>}
   <div className="grid h-12 w-12 shrink-0 place-items-center text-ai-blue"><Sparkles className="h-6 w-6" /></div>
   <div className="min-w-0">
   <p className="text-[10px] font-semibold text-white/30">Plan / Package</p>
@@ -474,6 +520,32 @@ export default function ClientBuildJourney({ dashboard, onStartRequest }: Client
   <section className="px-5 py-6 sm:px-8 lg:px-10">
   {selectedBuildChapter.id === 'brief' && (
   <div className="space-y-6">
+  {isAdminRecordedMeeting && (
+  <div className={`rounded-2xl border p-5 sm:p-6 ${meetingConfirmationPending ? 'border-ai-blue/30 bg-ai-blue/[0.045]' : meetingCorrectionSent ? 'border-amber-300/25 bg-amber-300/[0.035]' : 'border-expert-green/20 bg-expert-green/[0.025]'}`}>
+  <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+  <div><p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-ai-blue">In-person planning</p><h5 className="mt-1 text-lg font-semibold text-white">{meetingConfirmationPending ? 'Confirm the meeting notes' : meetingCorrectionSent ? 'Correction sent' : 'Meeting details recorded'}</h5><p className="mt-2 max-w-2xl text-sm leading-6 text-white/52">{meetingConfirmationPending ? 'The team added the details discussed with you. Check them below so the project record stays accurate. Work can continue while you review.' : meetingCorrectionSent ? 'The team has your correction and will review it. You do not need to answer the brief questions below.' : 'These notes are part of your project record.'}</p></div>
+  {meetingDetailsConfirmed && <span className="shrink-0 rounded-full border border-expert-green/25 px-3 py-1 text-[10px] font-semibold text-expert-green">Confirmed</span>}
+  </div>
+  <div className="mt-5 grid gap-3 sm:grid-cols-2">
+  {([
+    ['Project', meetingSnapshot.title], ['Business or site', meetingSnapshot.businessName], ['Build type', meetingSnapshot.packageIntent], ['Target date', meetingSnapshot.dueDate],
+    ['Budget / payment discussion', meetingSnapshot.budget], ['Timeline', meetingSnapshot.timeline], ['Meeting notes', meetingSnapshot.summary],
+  ] as Array<[string, unknown]>).filter((row): row is [string, string] => typeof row[1] === 'string' && Boolean(row[1].trim())).map(([label, value]) => (
+    <div key={label} className="rounded-xl border border-white/[0.07] bg-black/10 p-3.5"><p className="text-[10px] font-semibold text-white/38">{label}</p><p className="mt-1 whitespace-pre-line text-sm leading-6 text-white/78">{value}</p></div>
+  ))}
+  </div>
+  {meetingConfirmationPending && <div className="mt-5 border-t border-white/10 pt-4">
+    <label className="block text-xs font-medium text-white/66">Something needs correcting?
+      <textarea value={meetingCorrection} onChange={event => setMeetingCorrection(event.target.value)} maxLength={2000} rows={3} className="mt-2 w-full resize-y rounded-xl border border-white/10 bg-black/15 px-3.5 py-3 text-sm text-white outline-none placeholder:text-white/30 focus:border-ai-blue/50" placeholder="Describe the detail that should be changed." />
+    </label>
+    <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <button type="button" disabled={meetingResponseBusy || !meetingCorrection.trim()} onClick={() => respondToMeetingNotes('changes_requested')} className="min-h-10 rounded-xl border border-white/12 px-4 py-2 text-xs font-semibold text-white/72 disabled:opacity-40">{meetingResponseBusy ? 'Sending…' : 'Request a correction'}</button>
+      <button type="button" disabled={meetingResponseBusy} onClick={() => respondToMeetingNotes('confirm')} className="min-h-10 rounded-xl bg-ai-blue px-4 py-2 text-xs font-semibold text-white disabled:opacity-40">{meetingResponseBusy ? 'Saving…' : 'Confirm meeting notes'}</button>
+    </div>
+  </div>}
+  {meetingResponseMessage && <p role="status" className="mt-3 text-xs text-white/60">{meetingResponseMessage}</p>}
+  </div>
+  )}
   <div className="border-y border-white/10 py-6">
   <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
   <div className="min-w-0">
@@ -525,7 +597,7 @@ export default function ClientBuildJourney({ dashboard, onStartRequest }: Client
   )}
   </div>
 
-  {!hasBriefClarification && (
+  {!hasBriefClarification && !isAdminRecordedMeeting && (
   <div className="border-y border-white/10">
   <div className="border-b border-white/10 py-3"><p className="text-[10px] font-semibold text-white/28">Current brief</p></div>
   <div className="grid grid-cols-2 border-b border-white/10 md:grid-cols-3 xl:grid-cols-4">

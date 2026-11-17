@@ -9,8 +9,10 @@
 
 import dynamic from 'next/dynamic';
 import Image from 'next/image';
+import { useEffect } from 'react';
+import type { ReactNode } from 'react';
 import {
-  PanelLeftClose, PanelLeftOpen, ChevronRight,
+  PanelLeftClose, PanelLeftOpen, ChevronLeft, X,
 } from 'lucide-react';
 import { apiClient } from '@/lib/api';
 import { useAdminDashboard } from './useAdminDashboard';
@@ -27,6 +29,7 @@ import AdminAddonFulfillment from './AdminAddonFulfillment';
 import AdminPerformanceRequests from './AdminPerformanceRequests';
 import AdminRepairRequests from './AdminRepairRequests';
 import AdminResources from './AdminResources';
+import { DrillList } from '@/components/ui/DrillShell';
 
 const AssessmentModal = dynamic(() => import('../AssessmentModal'), { ssr: false });
 const SupportManager = dynamic(() => import('../dashboard/SupportManager'), { ssr: false });
@@ -38,9 +41,8 @@ const CommentManager = dynamic(() => import('../dashboard/CommentManager'), { ss
 export default function AdminDashboard({ onLogout, initialTab }: AdminDashboardProps) {
   const dashboard = useAdminDashboard(initialTab);
   const {
-  activeTab, openAdminTab, isSidebarOpen, setIsSidebarOpen, isSidebarExpanded, setIsSidebarExpanded,
-  openSidebarGroup, setOpenSidebarGroup, mobileRailGroup, setMobileRailGroup,
-  stats, leads, users, subscriptions, assessments, reviewProjects, media, analytics, loading, submitting,
+  activeTab, setActiveTab, openAdminTab, isSidebarOpen, setIsSidebarOpen, isSidebarExpanded, setIsSidebarExpanded,
+  stats, leads, users, subscriptions, assessments, projectRequests, reviewProjects, attentionQueueUnavailable, media, analytics, loading, submitting,
   searchTerm, setSearchTerm, filterStatus, setFilterStatus,
   selectedSubscriptionForEditor, setSelectedSubscriptionForEditor,
   selectedSiteForVitals, setSelectedSiteForVitals, siteVitals, setSiteVitals, loadingVitals, setLoadingVitals,
@@ -55,7 +57,52 @@ export default function AdminDashboard({ onLogout, initialTab }: AdminDashboardP
   } = dashboard;
 
   const currentTab = adminTabs.find(t => t.id === activeTab);
-  const currentGroup = adminTabGroups.find(group => group.tabs.includes(activeTab)) || adminTabGroups[0];
+  const activeArea = adminTabGroups.find(group => group.id === activeTab && group.tabs.length > 1) || null;
+  const currentGroup = adminTabGroups.find(group => group.tabs.includes(activeTab))
+    || adminTabGroups.find(group => group.id === activeTab)
+    || adminTabGroups[0];
+
+  useEffect(() => {
+    const syncRoute = () => {
+      const routeTab = window.location.pathname.split('/').filter(Boolean)[1] || 'dashboard';
+      const nextTab = routeTab === 'bookings' ? 'dashboard' : routeTab;
+      setActiveTab(nextTab);
+    };
+    window.addEventListener('popstate', syncRoute);
+    return () => window.removeEventListener('popstate', syncRoute);
+  }, [setActiveTab]);
+
+  const openAdminArea = (groupId: string) => {
+  const group = adminTabGroups.find(item => item.id === groupId);
+  if (!group) return;
+  if (group.id === 'overview' || group.tabs.length === 1) openAdminTab(group.tabs[0]);
+  else openAdminTab(group.id);
+  setIsSidebarOpen(false);
+  };
+
+  const areaDescriptions: Record<string, string> = {
+  'project-requests': 'Review requests, prepare scope and manage active builds.',
+  'performance-requests': 'Triage site performance reports and follow client decisions.',
+  'repair-requests': 'Diagnose and coordinate website repair work.',
+  review: 'Review submitted sites and record approvals.',
+  milestones: 'Track delivery milestones across client work.',
+  health: 'Monitor site health, maintenance and enforcement.',
+  users: 'View client accounts and manage access.',
+  leads: 'Follow prospective clients and update their status.',
+  assessments: 'Review submitted project assessments.',
+  messages: 'Read and respond to client project conversations.',
+  tickets: 'Manage client support requests.',
+  'live-support': 'Respond to active live chats.',
+  comments: 'Review and moderate submitted comments.',
+  resources: 'Manage resources shared with clients.',
+  subscriptions: 'Review billing plans and client agreements.',
+  'addon-fulfillment': 'Track add-on setup work.',
+  transactions: 'Review payment activity and transaction records.',
+  analytics: 'Review business performance and trends.',
+  media: 'Organize images and other uploaded media.',
+  blog: 'Write and manage published articles.',
+  portfolio: 'Manage published project examples.',
+  };
 
   const fetchSiteVitals = async (id: string): Promise<SiteVitals | null> => {
   try {
@@ -67,114 +114,87 @@ export default function AdminDashboard({ onLogout, initialTab }: AdminDashboardP
   }
   };
 
+  const toggleSidebar = () => {
+    if (window.matchMedia('(min-width: 768px)').matches) {
+      setIsSidebarExpanded(value => !value);
+      return;
+    }
+    setIsSidebarOpen(value => !value);
+  };
+
   return (
   <div className="flex h-screen bg-[#0A0C10] text-white selection:bg-ai-blue/30 overflow-hidden font-sans relative">
-  {isSidebarOpen && <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[100] lg:hidden" onClick={() => setIsSidebarOpen(false)}></div>}
-  {mobileRailGroup && <button type="button" className="fixed inset-0 z-[70] bg-transparent lg:hidden" aria-label="Close mobile navigation" onClick={() => setMobileRailGroup(null)} />}
+  {isSidebarOpen && <button type="button" aria-label="Close navigation" onClick={() => setIsSidebarOpen(false)} className="fixed inset-0 z-[100] bg-black/60 backdrop-blur-sm md:hidden" />}
 
-  <nav className={`fixed left-0 top-1/2 z-[80] flex -translate-y-1/2 flex-col gap-4 py-3 transition-[width,padding] duration-200 lg:hidden ${mobileRailGroup ? 'w-64 px-2' : 'w-9 px-0'}`}>
-  {adminTabGroups.map(group => {
-  const isGroupActive = group.tabs.includes(activeTab);
-  const isRailOpen = mobileRailGroup === group.id;
-  return (
-  <div key={group.id} className="relative">
-  <button type="button" onClick={() => { if (group.tabs.length === 1) { openAdminTab(group.tabs[0]); return; } setMobileRailGroup(isRailOpen ? null : group.id); }} className={`grid h-11 w-9 shrink-0 place-items-center transition ${isGroupActive || isRailOpen ? group.accent : 'text-white/66 hover:text-white'}`} aria-label={group.label}>{group.icon}</button>
-  {isRailOpen && (
-  <div className="mt-2 w-full pl-10 py-1">
-  <p className={`text-[9px] font-semibold ${group.accent}`}>{group.label}</p>
-  <div className="mt-5 grid gap-1">
-  {group.tabs.map(tabId => {
-  const tab = adminTabs.find(item => item.id === tabId);
-  if (!tab) return null;
-  return (
-  <button key={tab.id} type="button" onClick={() => openAdminTab(tab.id)} className={`group flex min-h-12 w-fit max-w-full items-center gap-3 py-3 text-left transition ${activeTab === tab.id ? 'text-white' : 'text-white/52 hover:text-white'}`}>
-  <span className={activeTab === tab.id ? 'text-ai-blue' : 'text-white/34'}>{tab.icon}</span>
-  <span className="min-w-0 border-b border-white/16 pb-1 text-sm font-semibold transition group-hover:border-white/34">{tab.shortName || tab.name}</span>
-  </button>
-  );
-  })}
+  <aside className={`fixed inset-y-0 left-0 z-[110] flex w-[min(18rem,88vw)] transform flex-col border-r border-white/10 bg-[#0A0C10]/96 backdrop-blur-2xl transition-[width,transform] duration-300 md:relative md:z-20 md:translate-x-0 md:bg-[#0A0C10] ${isSidebarExpanded ? 'md:w-80' : 'md:w-20'} ${isSidebarOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'}`}>
+  <div className={`flex min-h-16 items-center gap-3 border-b border-white/10 px-3 py-3 ${isSidebarExpanded ? 'justify-between' : 'md:justify-center'}`}>
+  <div className={`flex min-w-0 items-center gap-3 px-2 ${isSidebarExpanded ? '' : 'md:hidden'}`}>
+  <Image src="/brand/icon-512.png" alt="Sitemendr" width={36} height={36} className="h-9 w-9 shrink-0 object-contain" />
+  <div className="min-w-0"><p className="truncate text-sm font-semibold text-white">Sitemendr</p><p className="truncate text-[10px] font-medium text-white/42">Admin workspace</p></div>
   </div>
-  </div>
-  )}
-  </div>
-  );
-  })}
-  </nav>
-
-  <aside className={`fixed inset-y-0 left-0 w-80 bg-[#0A0C10]/96 backdrop-blur-2xl lg:bg-[#0A0C10] border-r border-white/10 flex flex-col z-[110] lg:z-20 transform transition-[width,transform] duration-300 lg:relative lg:translate-x-0 ${isSidebarExpanded ? 'lg:w-80' : 'lg:w-20'} ${isSidebarOpen ? 'translate-x-0' : '-translate-x-full'}`}>
-  <div className={`border-b border-white/10 px-3 py-4 ${isSidebarExpanded ? '' : 'lg:px-3'}`}>
-  <div className={`flex items-center gap-3 ${isSidebarExpanded ? 'justify-between' : 'lg:justify-center'}`}>
-  <button type="button" onClick={() => openAdminTab('dashboard')} className={`group flex min-w-0 items-center gap-3 px-2 py-2 text-left transition hover:bg-white/[0.04] ${isSidebarExpanded ? 'flex-1' : 'lg:w-0 lg:overflow-hidden lg:opacity-0'}`}>
-  <Image src="/brand/icon-512.png" alt="" width={40} height={40} className="h-10 w-10 shrink-0 object-contain" />
-  <div className="min-w-0"><h2 className="truncate text-sm font-semibold text-white">Sitemendr</h2><p className="mt-1 truncate text-[10px] font-semibold text-white/42">Admin operations</p></div>
-  </button>
-  <button type="button" onClick={() => setIsSidebarExpanded(v => !v)} className="hidden h-10 w-10 shrink-0 place-items-center text-white/52 transition hover:bg-white/[0.06] hover:text-white lg:grid" aria-label={isSidebarExpanded ? 'Collapse sidebar' : 'Expand sidebar'}>
-  {isSidebarExpanded ? <PanelLeftClose className="h-5 w-5" /> : <PanelLeftOpen className="h-5 w-5" />}
+  <button type="button" onClick={toggleSidebar} className="grid h-10 w-10 shrink-0 place-items-center rounded-lg text-white/55 transition hover:bg-white/[0.06] hover:text-white" aria-label={isSidebarExpanded ? 'Collapse sidebar' : 'Close navigation'}>
+  <span className="md:hidden"><X className="h-5 w-5" /></span>
+  <span className="hidden md:block">{isSidebarExpanded ? <PanelLeftClose className="h-5 w-5" /> : <PanelLeftOpen className="h-5 w-5" />}</span>
   </button>
   </div>
-  </div>
-
-  <nav className="flex-1 overflow-y-auto px-3 py-4">
+  <nav aria-label="Admin workspace" className="flex-1 overflow-y-auto px-3 py-4">
   <div className="space-y-2">
   {adminTabGroups.map(group => {
-  const isGroupActive = group.tabs.includes(activeTab);
-  const isOpen = openSidebarGroup === group.id || isGroupActive;
+  const selectedGroup = activeArea?.id === group.id || currentGroup.id === group.id;
   return (
-  <div key={group.id} className="space-y-1">
-  <button type="button" onClick={() => { if (group.tabs.length === 1) { openAdminTab(group.tabs[0]); setOpenSidebarGroup(group.id); } else { setOpenSidebarGroup(isOpen && !isGroupActive ? null : group.id); } }} className={`group/nav flex min-h-12 w-full items-center gap-3 px-3 py-2.5 text-left transition ${isSidebarExpanded ? '' : 'lg:justify-center'} ${isGroupActive ? 'bg-white/[0.065] text-white' : 'text-white/52 hover:bg-white/[0.045] hover:text-white'}`}>
-  <span className={`grid h-8 w-8 shrink-0 place-items-center ${isGroupActive ? group.accent : 'text-white/38 group-hover/nav:text-white/72'}`}>{group.icon}</span>
-  <span className={`min-w-0 flex-1 ${isSidebarExpanded ? '' : 'lg:hidden'}`}><span className="block truncate text-[13px] font-semibold ">{group.label}</span></span>
-  {group.tabs.length > 1 && isSidebarExpanded && <ChevronRight className={`h-4 w-4 shrink-0 text-white/30 transition ${isOpen ? 'rotate-90 text-white/58' : ''}`} />}
+  <button key={group.id} type="button" onClick={() => openAdminArea(group.id)} className={`group/nav flex min-h-12 w-full items-center gap-3 px-3 py-2.5 text-left transition ${isSidebarExpanded ? '' : 'md:justify-center'} ${selectedGroup ? 'bg-white/[0.065] text-white' : 'text-white/52 hover:bg-white/[0.045] hover:text-white'}`} aria-label={group.label} title={isSidebarExpanded ? undefined : group.label}>
+  <span className={`grid h-8 w-8 shrink-0 place-items-center ${selectedGroup ? group.accent : 'text-white/38 group-hover/nav:text-white/72'}`}>{group.icon}</span>
+  <span className={`min-w-0 flex-1 ${isSidebarExpanded ? '' : 'md:hidden'}`}><span className="block truncate text-[13px] font-semibold">{group.label}</span></span>
   </button>
-  {group.tabs.length > 1 && isOpen && isSidebarExpanded && (
-  <div className="ml-7 space-y-1 border-l border-white/[0.08] pl-3">
-  {group.tabs.map(tabId => {
-  const tab = adminTabs.find(item => item.id === tabId);
-  if (!tab) return null;
-  return (
-  <button key={tab.id} type="button" onClick={() => openAdminTab(tab.id)} className={`flex min-h-9 w-full items-center gap-3 px-3 py-2 text-left transition ${activeTab === tab.id ? 'bg-ai-blue/12 text-white' : 'text-white/44 hover:bg-white/[0.04] hover:text-white'}`}>
-  <span className={activeTab === tab.id ? 'text-ai-blue' : 'text-white/30'}>{tab.icon}</span>
-  <span className="min-w-0 flex-1 truncate text-[12px] font-semibold ">{tab.shortName || tab.name}</span>
-  </button>
-  );
-  })}
-  </div>
-  )}
-  </div>
   );
   })}
   </div>
   </nav>
 
   <div className="border-t border-white/10 p-4">
-  <button onClick={() => handleLogout(onLogout)} className="flex w-full items-center justify-between gap-3 px-3 py-3 text-left text-[12px] font-semibold text-white/46 transition hover:bg-red-500/10 hover:text-red-300">
-  <span>Sign out</span><span className="text-red-300">Exit</span>
+  <button type="button" onClick={() => handleLogout(onLogout)} title={!isSidebarExpanded ? 'Sign out' : undefined} className={`flex min-h-11 w-full items-center gap-3 px-3 py-2.5 text-left text-sm font-semibold text-white/46 transition hover:bg-red-500/10 hover:text-red-300 ${isSidebarExpanded ? 'justify-between' : 'md:justify-center'}`}>
+  <span className={isSidebarExpanded ? '' : 'md:hidden'}>Sign out</span>{isSidebarExpanded && <span className="text-red-300">Exit</span>}
   </button>
   </div>
   </aside>
 
-  <div className={`relative z-10 flex flex-1 flex-col overflow-hidden transition-[padding] duration-200 lg:pl-0 ${mobileRailGroup ? 'pl-64' : 'pl-10'}`}>
-  {activeTab !== 'project-requests' && activeTab !== 'system' && (
-  <header className="flex min-h-16 items-center justify-between gap-4 border-b border-white/10 bg-[#0A0C10]/95 px-4 py-3 lg:px-6">
-  <div className="flex min-w-0 items-center gap-3">
-  {activeTab !== 'dashboard' && (
-  <div className="min-w-0">
-  {activeTab === 'subscriptions' || activeTab === 'review' ? (
-  <h1 className="truncate text-base font-semibold text-white lg:text-lg">{currentTab?.name || 'Billing & Agreements'}</h1>
-  ) : (
-  <>
-  <p className={`text-[9px] font-semibold ${currentGroup.accent}`}>{currentGroup.label}</p>
-  <h1 className="truncate text-base font-semibold text-white lg:text-lg">{currentTab?.name || 'Admin'}</h1>
-  </>
-  )}
+  <div className="relative z-10 flex min-w-0 flex-1 flex-col overflow-hidden">
+  <header className="flex min-h-16 items-center gap-2 border-b border-white/10 bg-[#0A0C10]/95 px-3 py-3 sm:gap-3 sm:px-4 lg:px-6">
+  <div className="flex shrink-0 items-center gap-1.5 md:hidden">
+  <Image src="/brand/icon-512.png" alt="Sitemendr" width={30} height={30} className="h-[30px] w-[30px] object-contain" />
+  <button type="button" onClick={() => setIsSidebarOpen(true)} className="grid h-9 w-9 place-items-center rounded-lg text-white/65 transition hover:bg-white/[0.06] hover:text-white" aria-label="Open navigation" aria-expanded={isSidebarOpen}><PanelLeftOpen className="h-5 w-5" /></button>
   </div>
-  )}
-  </div>
+  {activeArea && <button type="button" onClick={() => openAdminTab('dashboard')} className="inline-flex h-9 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-white/55 transition hover:bg-white/[0.05] hover:text-white" aria-label="Back to Overview"><ChevronLeft className="h-4 w-4" /><span>Overview</span></button>}
+  {!activeArea && activeTab !== 'dashboard' && currentGroup.tabs.length > 1 && <button type="button" onClick={() => openAdminTab(currentGroup.id)} className="inline-flex h-9 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-white/55 transition hover:bg-white/[0.05] hover:text-white" aria-label={`Back to ${currentGroup.label}`}><ChevronLeft className="h-4 w-4" /><span>{currentGroup.label}</span></button>}
+  <p className="min-w-0 flex-1 truncate text-sm font-semibold text-white">{activeArea?.label || (activeTab === 'dashboard' ? 'Overview' : currentTab?.name || 'Admin workspace')}</p>
   </header>
-  )}
 
   <main className={`relative flex-1 overflow-y-auto ${activeTab === 'project-requests' ? 'p-0' : 'p-4 sm:p-6 lg:p-7'}`}>
-  {activeTab === 'dashboard' && <AdminOverview stats={stats} loading={loading} onOpenTab={openAdminTab} />}
+  {activeArea && (
+  <section className="mx-auto w-full max-w-4xl animate-fade-in">
+  <div className="mb-7 border-b border-white/[0.08] pb-6 sm:mb-8 sm:pb-7">
+  <div className="flex items-center gap-2 text-xs font-medium text-white/42">
+  <span className={activeArea.accent}>{activeArea.icon}</span>
+  <span>Admin workspace</span>
+  <span aria-hidden="true" className="text-white/22">/</span>
+  <span className="text-white/65">{activeArea.label}</span>
+  </div>
+  <h1 className="mt-4 text-3xl font-semibold tracking-tight text-white sm:text-4xl">{activeArea.label}</h1>
+  <p className="mt-2 max-w-2xl text-sm leading-6 text-white/52">Choose a destination to continue.</p>
+  </div>
+  <DrillList
+  items={activeArea.tabs.map(tabId => {
+  const tab = adminTabs.find(item => item.id === tabId);
+  if (!tab) return null;
+  const meta = areaDescriptions[tab.id];
+  return { id: tab.id, icon: tab.icon, label: tab.name, ...(meta ? { meta } : {}) };
+  }).filter((item): item is NonNullable<typeof item> => item !== null)}
+  onSelect={openAdminTab}
+  />
+  </section>
+  )}
+
+  {activeTab === 'dashboard' && <AdminOverview stats={stats} projectRequests={projectRequests} reviewProjects={reviewProjects} attentionQueueUnavailable={attentionQueueUnavailable} loading={loading} onOpenTab={openAdminTab} />}
 
   {activeTab === 'project-requests' && <AdminBuildPipeline dashboard={dashboard} />}
   {activeTab === 'performance-requests' && <AdminPerformanceRequests />}
