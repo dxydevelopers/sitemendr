@@ -68,6 +68,7 @@ export function useLogin() {
         // Store in both keys for compatibility
         localStorage.setItem('token', response.data.token);
         localStorage.setItem('sitemendr_auth_token', response.data.token);
+        window.dispatchEvent(new Event('sitemendr:auth-changed'));
       }
       
       return response;
@@ -91,6 +92,7 @@ export function useLogout() {
       localStorage.removeItem('token');
       localStorage.removeItem('sitemendr_auth_token');
       localStorage.removeItem('user');
+      window.dispatchEvent(new Event('sitemendr:auth-changed'));
       return { success: true };
     },
     onSuccess: () => {
@@ -118,6 +120,7 @@ export function useCurrentUser() {
         if (typeof window !== 'undefined') {
           localStorage.removeItem('token');
           localStorage.removeItem('sitemendr_auth_token');
+          window.dispatchEvent(new Event('sitemendr:auth-changed'));
         }
         return null;
       }

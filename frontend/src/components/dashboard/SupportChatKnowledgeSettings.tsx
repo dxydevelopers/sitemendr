@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowDown, ArrowUp, BookOpen, Plus, RotateCcw, Save, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, BookOpen, Loader2, Plus, RotateCcw, Save, Sparkles, Trash2 } from 'lucide-react';
 import { apiClient } from '@/lib/api';
 
 interface KnowledgeArticle {
@@ -16,6 +16,13 @@ interface KnowledgeArticle {
 
 const createId = () => `custom-${typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`}`;
 const normalizeOrder = (articles: KnowledgeArticle[]) => articles.map((article, order) => ({ ...article, order }));
+const previewSamples = [
+  'I need help signing in to my account.',
+  'Where do I find updates about my website build?',
+  'How can I report a problem with my website?',
+  'Where can I check an invoice or payment?',
+  'I want to talk to a person.'
+];
 
 const SupportChatKnowledgeSettings: React.FC = () => {
   const [articles, setArticles] = useState<KnowledgeArticle[]>([]);
@@ -26,6 +33,11 @@ const SupportChatKnowledgeSettings: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
+  const [previewQuestion, setPreviewQuestion] = useState(previewSamples[0]);
+  const [previewAnswer, setPreviewAnswer] = useState('');
+  const [previewProvider, setPreviewProvider] = useState('');
+  const [previewing, setPreviewing] = useState(false);
+  const [previewError, setPreviewError] = useState('');
   const sorted = useMemo(() => [...articles].sort((a, b) => a.order - b.order), [articles]);
   const selected = sorted.find(article => article.id === selectedId) || sorted[0];
   const dirty = !loading && savedSnapshot !== JSON.stringify(articles);
@@ -47,6 +59,20 @@ const SupportChatKnowledgeSettings: React.FC = () => {
   const updateSelected = (update: (article: KnowledgeArticle) => KnowledgeArticle) => {
     if (!selected) return;
     setArticles(current => current.map(article => article.id === selected.id ? update(article) : article));
+    setPreviewAnswer('');
+    setPreviewProvider('');
+  };
+
+  const previewAnswerForQuestion = async () => {
+    if (!previewQuestion.trim()) { setPreviewError('Enter a sample question first.'); return; }
+    setPreviewing(true); setPreviewError(''); setPreviewAnswer(''); setPreviewProvider('');
+    try {
+      const response = await apiClient.previewAdminSupportChatKnowledge(previewQuestion.trim(), { articles: normalizeOrder(sorted) });
+      if (!response.success || !response.message) throw new Error(response.message || 'Could not generate a preview answer.');
+      setPreviewAnswer(response.message);
+      setPreviewProvider(response.provider || '');
+    } catch (reason) { setPreviewError(reason instanceof Error ? reason.message : 'Could not generate a preview answer.'); }
+    finally { setPreviewing(false); }
   };
 
   const addArticle = () => {
@@ -115,6 +141,13 @@ const SupportChatKnowledgeSettings: React.FC = () => {
               <label className="mt-3 block text-[9px] font-medium text-white/42">Search keywords <span className="font-normal text-white/30">(comma separated)</span><input aria-label="Search keywords" maxLength={1000} value={selected.keywords.join(', ')} onChange={event => updateSelected(article => ({ ...article, keywords: event.target.value.split(',').slice(0, 30) }))} className="mt-1.5 min-h-10 w-full border border-white/10 bg-black/20 px-3 text-xs text-white outline-none focus:border-sky-200/35" placeholder="account, password, sign in" /></label>
               <label className="mt-3 block text-[9px] font-medium text-white/42">Verified guidance<textarea aria-label="Verified guidance" maxLength={6000} rows={12} value={selected.content} onChange={event => updateSelected(article => ({ ...article, content: event.target.value }))} className="mt-1.5 min-h-64 w-full resize-y border border-white/10 bg-black/20 px-3 py-2.5 text-xs leading-5 text-white outline-none focus:border-sky-200/35" placeholder="Write only facts and steps the Sitemendr team has verified." /></label>
               <p className="mt-2 text-[9px] text-white/32">{selected.content.length.toLocaleString()} / 6,000 characters. Write the real client-facing steps; avoid promises that depend on individual account data.</p>
+            </section>
+            <section aria-label="Preview an assistant answer" className="border border-sky-200/[.13] bg-sky-200/[.025] p-3.5 sm:p-4">
+              <div className="flex items-start gap-2.5"><Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-sky-200" /><div><h3 className="text-[10px] font-semibold text-white/80">Try a sample question</h3><p className="mt-1 text-[9px] leading-4 text-white/42">The preview uses your current edits, even before saving. It makes one AI request and does not save a chat.</p></div></div>
+              <div className="mt-3 flex flex-col gap-2 sm:flex-row"><select aria-label="Sample question" value={previewSamples.includes(previewQuestion) ? previewQuestion : '__custom'} onChange={event => { if (event.target.value !== '__custom') setPreviewQuestion(event.target.value); else setPreviewQuestion(''); setPreviewAnswer(''); setPreviewError(''); }} className="min-h-10 min-w-0 flex-1 border border-white/10 bg-[#090d13] px-3 text-[11px] text-white outline-none focus:border-sky-200/35"><option value="__custom">Write a question…</option>{previewSamples.map(question => <option key={question} value={question}>{question}</option>)}</select><button type="button" onClick={() => void previewAnswerForQuestion()} disabled={previewing || loading || !sorted.some(article => article.enabled)} className="inline-flex min-h-10 shrink-0 items-center justify-center gap-2 bg-sky-200 px-3 text-[10px] font-semibold text-slate-950 transition hover:bg-sky-100 disabled:opacity-45">{previewing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}{previewing ? 'Generating…' : 'Preview answer'}</button></div>
+              {(!previewSamples.includes(previewQuestion) || previewQuestion === '') && <textarea aria-label="Custom sample question" maxLength={1200} rows={2} value={previewQuestion} onChange={event => { setPreviewQuestion(event.target.value); setPreviewAnswer(''); setPreviewError(''); }} className="mt-2 min-h-16 w-full resize-y border border-white/10 bg-[#090d13] px-3 py-2 text-[11px] leading-5 text-white outline-none placeholder:text-white/32 focus:border-sky-200/35" placeholder="Ask something a client might ask…" />}
+              {previewError && <p role="alert" className="mt-3 border border-rose-300/20 bg-rose-300/[.05] px-3 py-2 text-[10px] text-rose-100">{previewError}</p>}
+              {previewAnswer && <div role="status" className="mt-3 border border-white/[.09] bg-[#090d13] px-3 py-3"><p className="text-[9px] font-semibold uppercase tracking-[.08em] text-sky-100/55">Preview answer{previewProvider ? ` · ${previewProvider}` : ''}</p><p className="mt-2 whitespace-pre-wrap text-[11px] leading-5 text-white/75">{previewAnswer}</p></div>}
             </section>
             {selected.id.startsWith('custom-') && <button type="button" onClick={deleteSelected} className="inline-flex min-h-9 items-center gap-2 px-1 text-[10px] font-medium text-rose-200/70 hover:text-rose-100"><Trash2 className="h-3.5 w-3.5" />Delete this article</button>}
           </div> : <div className="grid min-h-52 place-items-center p-6 text-center text-[11px] text-white/40">Select an article or add verified guidance.</div>}

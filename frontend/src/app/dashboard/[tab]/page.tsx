@@ -54,6 +54,7 @@ export default function DashboardTabPage() {
     localStorage.removeItem('user');
     localStorage.removeItem('sitemendr_client_user');
     localStorage.removeItem('sitemendr_admin_user');
+    window.dispatchEvent(new Event('sitemendr:auth-changed'));
     setIsAuthenticated(false);
     router.push('/');
   };

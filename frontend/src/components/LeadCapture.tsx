@@ -123,6 +123,7 @@ export default function LeadCapture({ assessmentData, isOpen, onClose, onSuccess
       // Automatically log the user in if a token is returned
       if (response.token) {
         localStorage.setItem('sitemendr_auth_token', response.token);
+        window.dispatchEvent(new Event('sitemendr:auth-changed'));
         if (response.user) {
           localStorage.setItem('user', JSON.stringify(response.user));
         }

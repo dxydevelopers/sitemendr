@@ -327,6 +327,7 @@ class ApiClient {
             localStorage.removeItem('user');
             localStorage.removeItem('sitemendr_admin_user');
             localStorage.removeItem('sitemendr_client_user');
+            window.dispatchEvent(new Event('sitemendr:auth-changed'));
           }
           
           // Instead of throwing, return error response so UI can handle it gracefully
@@ -435,6 +436,7 @@ class ApiClient {
           localStorage.setItem('user', JSON.stringify(data.user));
           localStorage.removeItem('sitemendr_admin_user');
         }
+        window.dispatchEvent(new Event('sitemendr:auth-changed'));
       }
     }
     return data;
@@ -466,6 +468,7 @@ class ApiClient {
       localStorage.removeItem('user');
       localStorage.removeItem('sitemendr_admin_user');
       localStorage.removeItem('sitemendr_client_user');
+      window.dispatchEvent(new Event('sitemendr:auth-changed'));
     }
   }
 
@@ -1167,6 +1170,10 @@ class ApiClient {
 
   async updateAdminSupportChatKnowledge(data: unknown) {
     return this.request<{ success: boolean; data?: { articles: Array<{ id: string; title: string; category: string; keywords: string[]; enabled: boolean; order: number; content: string }> }; message?: string }>('/admin/support-chat/knowledge', { method: 'PUT', body: JSON.stringify({ data }) });
+  }
+
+  async previewAdminSupportChatKnowledge(message: string, knowledge: unknown) {
+    return this.request<{ success: boolean; message?: string; provider?: string; status?: number }>('/admin/support-chat/preview', { method: 'POST', body: JSON.stringify({ message, knowledge }) });
   }
 
   async updateAdminSupportChatPrompts(data: unknown) {

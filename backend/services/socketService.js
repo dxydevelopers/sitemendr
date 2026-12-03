@@ -63,11 +63,15 @@ const expireInactiveChats = async () => {
       select: { id: true, externalId: true }
     });
     for (const session of sessions) {
+      const changedAt = new Date();
       const changed = await prisma.chatSession.updateMany({
         where: { id: session.id, status: { in: ['bot', 'waiting', 'active'] }, lastClientMessageAt: { lt: cutoff } },
-        data: { status: 'inactive' }
+        data: { status: 'inactive', updatedAt: changedAt }
       });
-      if (changed.count) io.to(session.externalId).emit('chat_inactive', { chatId: session.externalId });
+      if (changed.count) {
+        io.to(session.externalId).emit('chat_inactive', { chatId: session.externalId });
+        io.to('admin_room').emit('support_inbox_update', { chatId: session.externalId, status: 'inactive', hasUnread: false, timestamp: changedAt.toISOString() });
+      }
     }
   } catch (error) {
     logger.warn('Could not expire inactive support chats', { error: error.message });
@@ -237,6 +241,7 @@ const initSocket = server => {
         }
         if (socket.data.isAdmin && session.userId) {
           try {
+            const account = await prisma.user.findUnique({ where: { id: session.userId }, select: { email: true } });
             const notification = await prisma.message.create({
               data: {
                 userId: session.userId,
@@ -246,8 +251,18 @@ const initSocket = server => {
               }
             });
             notifyUser(session.userId, 'new_system_message', { id: notification.id, subject: notification.subject });
+            if (account?.email) {
+              const frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:3000').replace(/\/$/, '');
+              const dashboardPath = `/dashboard#support-chat=${encodeURIComponent(chatId)}`;
+              const returnUrl = `${frontendUrl}${dashboardPath}`;
+              void sendEmail({
+                to: account.email,
+                subject: 'New reply in Sitemendr Live Support',
+                html: `<div style="font-family:Arial,sans-serif;color:#172033;max-width:560px;margin:auto;padding:28px"><h1 style="font-size:22px">A reply is waiting for you</h1><p>Sitemendr Support replied to your conversation. Sign in to your account to open the saved conversation and reply.</p><p style="margin:28px 0"><a href="${returnUrl}" style="background:#b9e8ff;color:#10202d;padding:13px 20px;border-radius:8px;text-decoration:none;font-weight:700">Open your conversation</a></p><p style="font-size:13px;color:#657184">For your privacy, this email does not include chat messages.</p></div>`
+              }).catch(error => logger.warn('Could not email client live chat reply link', { chatId, errorCode: error.code || 'LIVE_CHAT_EMAIL_ERROR' }));
+            }
           } catch (notificationError) {
-            logger.warn('Could not create live chat reply notification', { chatId, errorCode: notificationError.code || 'LIVE_CHAT_NOTIFICATION_ERROR' });
+            logger.warn('Could not notify client about live chat reply', { chatId, errorCode: notificationError.code || 'LIVE_CHAT_NOTIFICATION_ERROR' });
           }
         }
         socket.to(chatId).emit('receive_message', message);
@@ -387,7 +402,7 @@ const initSocket = server => {
         });
         if (!changed.count) return respond({ success: false, message: 'This conversation has already ended.' });
         io.to(chatId).emit('chat_closed', { chatId });
-        io.to('admin_room').emit('support_inbox_update', { chatId, hasUnread: false, timestamp: closedAt.toISOString() });
+        io.to('admin_room').emit('support_inbox_update', { chatId, status: 'closed', hasUnread: false, timestamp: closedAt.toISOString() });
         respond({ success: true });
       } catch (error) {
         logger.error('SOCKET_CHAT_END_ERROR:', { errorCode: 'SOCKET_CHAT_END_ERROR', error: error.message, chatId });
@@ -463,18 +478,29 @@ const initSocket = server => {
         return respond({ success: false, message: 'Admin access is required.' });
       }
       try {
-        const session = await prisma.chatSession.findUnique({ where: { externalId: chatId }, select: { id: true, type: true, status: true } });
+        const session = await prisma.chatSession.findUnique({ where: { externalId: chatId }, select: { id: true, type: true, status: true, assignedAdminId: true } });
         if (!session) return respond({ success: false, message: 'Support conversation not found.' });
         if (session.status === 'closed' || session.status === 'inactive') return respond({ success: false, message: 'This conversation is no longer active.' });
         socket.join(chatId);
         if (session.status === 'active') return respond({ success: true, alreadyActive: true });
         if (session.status !== 'waiting') return respond({ success: false, message: 'The client has not requested a live agent in this conversation.' });
-        const transitioned = await prisma.chatSession.updateMany({ where: { id: session.id, status: 'waiting' }, data: { status: 'active' } });
+        const claimingAdmin = !session.assignedAdminId
+          ? await prisma.user.findUnique({ where: { id: socket.data.userId }, select: { id: true, name: true } })
+          : null;
+        const transitioned = await prisma.chatSession.updateMany({
+          where: { id: session.id, status: 'waiting', assignedAdminId: session.assignedAdminId },
+          data: {
+            status: 'active',
+            ...(claimingAdmin ? { assignedAdminId: claimingAdmin.id, assignedAdminName: claimingAdmin.name } : {})
+          }
+        });
         if (!transitioned.count) {
           const current = await prisma.chatSession.findUnique({ where: { id: session.id }, select: { status: true } });
           if (current?.status === 'active') return respond({ success: true, alreadyActive: true });
           return respond({ success: false, message: 'This conversation is no longer waiting for an agent.' });
         }
+        if (claimingAdmin) io.to('admin_room').emit('support_assignment_update', { chatId, adminId: claimingAdmin.id, adminName: claimingAdmin.name });
+        io.to('admin_room').emit('support_inbox_update', { chatId, status: 'active', timestamp: new Date().toISOString() });
         io.to(chatId).emit('agent_joined', { agentName: 'Sitemendr Support', type: session.type });
         respond({ success: true });
       } catch (error) {
@@ -513,7 +539,7 @@ const initSocket = server => {
         return respond({ success: false, message: 'Admin access is required.' });
       }
       try {
-        const session = await prisma.chatSession.findUnique({ where: { externalId: chatId }, select: { id: true, status: true, userId: true } });
+        const session = await prisma.chatSession.findUnique({ where: { externalId: chatId }, select: { id: true, status: true, userId: true, guestEmail: true } });
         if (!session) return respond({ success: false, message: 'Support conversation not found.' });
         if (['closed', 'inactive'].includes(session.status)) return respond({ success: false, message: 'This conversation is already resolved or inactive.' });
         const closedAt = new Date();
@@ -525,9 +551,25 @@ const initSocket = server => {
           } catch (notificationError) {
             logger.warn('Could not create live chat resolution notification', { chatId, errorCode: notificationError.code || 'LIVE_CHAT_RESOLUTION_NOTIFICATION_ERROR' });
           }
+        } else if (session.guestEmail) {
+          try {
+            const accessToken = randomBytes(32).toString('hex');
+            await prisma.guestChatAccessToken.create({
+              data: { sessionId: session.id, tokenHash: createHash('sha256').update(accessToken).digest('hex'), expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000) }
+            });
+            const frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:3000').replace(/\/$/, '');
+            const returnUrl = `${frontendUrl}/#support-chat=${encodeURIComponent(`${chatId}:${accessToken}`)}`;
+            void sendEmail({
+              to: session.guestEmail,
+              subject: 'Your Sitemendr Support conversation was resolved',
+              html: `<div style="font-family:Arial,sans-serif;color:#172033;max-width:560px;margin:auto;padding:28px"><h1 style="font-size:22px">Your conversation was resolved</h1><p>Sitemendr Support marked your conversation as resolved. Use the private link below to review the saved chat or reopen it within seven days if you still need help.</p><p style="margin:28px 0"><a href="${returnUrl}" style="background:#b9e8ff;color:#10202d;padding:13px 20px;border-radius:8px;text-decoration:none;font-weight:700">Review your conversation</a></p><p style="font-size:13px;color:#657184">This private link expires in seven days.</p></div>`
+            }).catch(error => logger.warn('Could not email guest about resolved live chat', { chatId, errorCode: error.code || 'GUEST_CHAT_RESOLUTION_EMAIL_ERROR' }));
+          } catch (notificationError) {
+            logger.warn('Could not create guest chat resolution link', { chatId, errorCode: notificationError.code || 'GUEST_CHAT_RESOLUTION_LINK_ERROR' });
+          }
         }
         io.to(chatId).emit('chat_closed', { chatId });
-        io.to('admin_room').emit('support_inbox_update', { chatId, hasUnread: false, timestamp: closedAt.toISOString() });
+        io.to('admin_room').emit('support_inbox_update', { chatId, status: 'closed', hasUnread: false, timestamp: closedAt.toISOString() });
         respond({ success: true });
       } catch (error) {
         logger.error('SOCKET_CHAT_CLOSE_ERROR:', { errorCode: 'SOCKET_CHAT_CLOSE_ERROR', error: error.message, chatId });

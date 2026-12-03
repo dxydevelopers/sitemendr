@@ -43,7 +43,7 @@ const DEFAULT_SUPPORT_CHAT_KNOWLEDGE = {
     {
       id: 'domains-addons-resources', title: 'Domains, add-ons, and shared resources', category: 'Client workspace',
       keywords: ['domain', 'addon', 'add-on', 'resource', 'file', 'hosting', 'site settings'], enabled: true, order: 8,
-      content: 'Client dashboard tools may include site domains, purchased add-ons, resources, and site management, depending on the client’s site and project state. Direct the client to the relevant site in My Sites and its available workspace areas. Some controls unlock only after required handoff acceptance and payment closeout. Do not claim an add-on is purchased, a domain is connected, or a file is available without checking the client’s account.'
+      content: 'The client dashboard includes Domains and Performance areas, alongside site-specific information in My Sites. Domain records can show setup state and SSL information. Performance has saved site scans and availability details when those checks exist for a site. Purchased add-ons and site-management controls depend on the client’s site and project state; some controls unlock only after required handoff acceptance and payment closeout. Direct clients to the relevant site and dashboard area. Do not claim an add-on is purchased, a domain is connected, or a check has passed without verified account data.'
     },
     {
       id: 'live-chat', title: 'Live chat, human support, and history', category: 'Support',
@@ -61,7 +61,13 @@ const DEFAULT_SUPPORT_CHAT_KNOWLEDGE = {
 const cleanText = (value, maxLength) => typeof value === 'string' ? value.trim().slice(0, maxLength) : '';
 
 function normalizeSupportChatKnowledge(input) {
-  const source = Array.isArray(input?.articles) ? input.articles : DEFAULT_SUPPORT_CHAT_KNOWLEDGE.articles;
+  const providedArticles = Array.isArray(input?.articles) ? input.articles : DEFAULT_SUPPORT_CHAT_KNOWLEDGE.articles;
+  const storedById = new Map(providedArticles.filter(item => item && typeof item.id === 'string').map(item => [item.id, item]));
+  const defaultIds = new Set(DEFAULT_SUPPORT_CHAT_KNOWLEDGE.articles.map(article => article.id));
+  const source = [
+    ...DEFAULT_SUPPORT_CHAT_KNOWLEDGE.articles.map((article, index) => ({ ...article, ...(storedById.get(article.id) || {}), order: storedById.has(article.id) ? storedById.get(article.id).order : index })),
+    ...providedArticles.filter(article => article && typeof article.id === 'string' && !defaultIds.has(article.id))
+  ];
   const seen = new Set();
   const articles = source.slice(0, 24).map((article, index) => {
     const id = cleanText(article?.id, 64).replace(/[^a-zA-Z0-9_-]/g, '');

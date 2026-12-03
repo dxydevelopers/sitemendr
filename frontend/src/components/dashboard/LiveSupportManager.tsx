@@ -137,7 +137,18 @@ const LiveSupportManager: React.FC = () => {
   socketRef.current?.emit('admin_join', (result: { success: boolean; message?: string; status?: 'online' | 'away' | 'offline'; connected?: boolean }) => {
   setQueueReady(true);
   if (!result?.success) setChatError(result?.message || 'Admin support access could not be verified.');
-  else { setChatError(''); if (result.status) setSupportAvailability(result.status); setSupportAgentConnected(Boolean(result.connected)); }
+  else {
+    setChatError('');
+    if (result.status) setSupportAvailability(result.status);
+    setSupportAgentConnected(Boolean(result.connected));
+    const selectedChatId = selectedChatIdRef.current;
+    if (selectedChatId) socketRef.current?.emit('join_chat', selectedChatId, (joinResult: { success: boolean; status?: string; message?: string }) => {
+      if (!joinResult?.success) { setChatError(joinResult?.message || 'Could not reopen the selected conversation.'); return; }
+      if (joinResult.status === 'waiting') socketRef.current?.emit('agent_joined', { chatId: selectedChatId }, (agentResult: { success: boolean; message?: string }) => {
+        if (!agentResult?.success) setChatError(agentResult?.message || 'Could not join this conversation.');
+      });
+    });
+  }
   });
   });
   socketRef.current.on('disconnect', () => { setConnected(false); setQueueReady(false); });
@@ -149,9 +160,10 @@ const LiveSupportManager: React.FC = () => {
   socketRef.current.on('support_assignment_update', (data: { chatId: string; adminId: string | null; adminName: string | null }) => {
     setSessions(previous => previous.map(session => session.chatId === data.chatId ? { ...session, assignedAdminId: data.adminId, assignedAdminName: data.adminName } : session));
   });
-  socketRef.current.on('support_inbox_update', (data: { chatId: string; hasUnread?: boolean; lastMessage?: string; timestamp?: string }) => {
+  socketRef.current.on('support_inbox_update', (data: { chatId: string; status?: string; hasUnread?: boolean; lastMessage?: string; timestamp?: string }) => {
     setSessions(previous => previous.map(session => session.chatId === data.chatId ? {
       ...session,
+      ...(data.status && ['waiting', 'active', 'closed', 'inactive'].includes(data.status) ? { status: data.status as ChatSession['status'] } : {}),
       ...(typeof data.hasUnread === 'boolean' ? { hasUnread: data.hasUnread } : {}),
       ...(typeof data.lastMessage === 'string' ? { lastMessage: data.lastMessage } : {}),
       ...(data.timestamp ? { timestamp: new Date(data.timestamp) } : {})
@@ -215,7 +227,7 @@ const LiveSupportManager: React.FC = () => {
   if (s.chatId === data.chatId) {
   return {
   ...s,
-  lastMessage: data.text,
+  lastMessage: data.text || (data.attachments?.length ? 'Sent an attachment' : s.lastMessage),
   timestamp: new Date(data.timestamp),
   messages: s.messages.some(message => message.id === data.id) ? s.messages : [...s.messages, { ...data, timestamp: new Date(data.timestamp) }]
   };
@@ -236,15 +248,18 @@ const LiveSupportManager: React.FC = () => {
   adminTypingRef.current = false;
   setClientIsTyping(false);
   setSelectedChatId(chatId);
-  setSessions(previous => previous.map(session => session.chatId === chatId ? { ...session, hasUnread: false } : session));
+  selectedChatIdRef.current = chatId;
   setResolvePanelOpen(false);
   setResolutionNote('');
   setDetailsOpen(false);
   setChatError('');
   if (!socketRef.current?.connected || !connected) { setChatError('Live chat is disconnected. Reconnect before opening a conversation.'); return; }
-  socketRef.current.emit('join_chat', chatId, (result: { success: boolean; message?: string }) => {
+  socketRef.current.emit('join_chat', chatId, (result: { success: boolean; status?: string; message?: string }) => {
   if (!result?.success) { setChatError(result?.message || 'Could not open this conversation.'); return; }
-  if (['closed', 'inactive'].includes(sessions.find(session => session.chatId === chatId)?.status || '')) return;
+  if (['closed', 'inactive'].includes(result.status || '')) {
+    setSessions(prev => prev.map(session => session.chatId === chatId ? { ...session, status: result.status as ChatSession['status'] } : session));
+    return;
+  }
   socketRef.current?.emit('agent_joined', { chatId }, (joined: { success: boolean; message?: string }) => {
   if (!joined?.success) { setChatError(joined?.message || 'Could not join this conversation.'); return; }
   setSessions(prev => prev.map(s => s.chatId === chatId ? { ...s, status: 'active' } : s));

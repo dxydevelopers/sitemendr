@@ -38,19 +38,12 @@ export default function LayoutWrapper({
     normalizedPath?.startsWith('/admin/') ||
     normalizedPath === '/admin-dashboard';
 
-  const isAuthRoute =
-    normalizedPath === '/login' || 
-    normalizedPath === '/register' || 
-    normalizedPath?.startsWith('/forgot-password') || 
-    normalizedPath?.startsWith('/reset-password') || 
-    normalizedPath?.startsWith('/verify-email');
-
   return (
     <PaymentEnforcer>
       {!isDashboardRoute && <Navigation />}
       {children}
       {!isDashboardRoute && <Footer />}
-      {!isAdminRoute && !isAuthRoute && <ChatSupport />}
+      {!isAdminRoute && <ChatSupport />}
     </PaymentEnforcer>
   );
 }

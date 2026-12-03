@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useRef } from 'react';
+import { usePathname } from 'next/navigation';
 import Image from 'next/image';
 import { apiClient } from '@/lib/api';
 import { io, Socket } from 'socket.io-client';
@@ -82,10 +83,12 @@ const formatChatTimestamp = (date: Date) => new Intl.DateTimeFormat(undefined, {
 }).format(date);
 
 const ChatSupport: React.FC = () => {
+  const pathname = usePathname();
   const [isOpen, setIsOpen] = useState(false);
   const [isMinimized, setIsMinimized] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [socketAuthToken, setSocketAuthToken] = useState<string | null>(null);
   const [showHistory, setShowHistory] = useState(false);
   const [clientPrompts, setClientPrompts] = useState<ChatPrompt[]>(defaultChatPrompts);
   const [hasChosenStarter, setHasChosenStarter] = useState(false);
@@ -125,20 +128,54 @@ const ChatSupport: React.FC = () => {
   const isClientTypingRef = useRef(false);
   const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sessionInitRef = useRef<Promise<void> | null>(null);
+  const authTokenRef = useRef<string | null>(null);
 
   useEffect(() => {
     isReadingRef.current = isOpen && !isMinimized;
   }, [isOpen, isMinimized]);
 
   useEffect(() => {
-    const openSupportChat = () => { setIsOpen(true); setIsMinimized(false); setUnreadCount(0); void ensureChatSession(); };
-    setIsAuthenticated(Boolean(localStorage.getItem('sitemendr_auth_token') || localStorage.getItem('token')));
+    const syncAuthentication = () => {
+      const token = localStorage.getItem('sitemendr_auth_token') || localStorage.getItem('token');
+      const previousToken = authTokenRef.current;
+      authTokenRef.current = token;
+      setSocketAuthToken(token);
+      setIsAuthenticated(Boolean(token));
+      if (previousToken && !token) {
+        localStorage.removeItem('sitemendr_chat_id');
+        localStorage.removeItem('sitemendr_chat_token');
+        setChatCredentials(null);
+        setMessages([{ id: `welcome-${Date.now()}`, text: "Hi, I'm Sitemendr's AI assistant. What can I help you with today?", sender: 'bot', timestamp: new Date() }]);
+        setHasChosenStarter(false);
+        setIsHumanSupportRequested(false);
+        setIsAgentConnected(false);
+        setAgentType(null);
+        setIsChatClosed(false);
+        setIsChatInactive(false);
+        setIsLoading(false);
+        setShowEndChatConfirmation(false);
+        setShowGuestContactForm(false);
+        setGuestContact({ name: '', email: '', phone: '' });
+        setPendingAttachments([]);
+        setChatHistory([]);
+        setUnreadCount(0);
+        setChatError('');
+      }
+    };
+    const openSupportChat = () => { syncAuthentication(); setIsOpen(true); setIsMinimized(false); setUnreadCount(0); void ensureChatSession(); };
+    syncAuthentication();
     void apiClient.getSupportChatPrompts().then(response => {
       if (response.success && response.data?.prompts) setClientPrompts(response.data.prompts as ChatPrompt[]);
     }).catch(() => undefined);
     window.addEventListener('sitemendr:open-support-chat', openSupportChat);
-    return () => window.removeEventListener('sitemendr:open-support-chat', openSupportChat);
-  }, []);
+    window.addEventListener('sitemendr:auth-changed', syncAuthentication);
+    window.addEventListener('storage', syncAuthentication);
+    return () => {
+      window.removeEventListener('sitemendr:open-support-chat', openSupportChat);
+      window.removeEventListener('sitemendr:auth-changed', syncAuthentication);
+      window.removeEventListener('storage', syncAuthentication);
+    };
+  }, [pathname]);
 
   const loadChatHistory = async () => {
     setShowHistory(true);
@@ -181,7 +218,7 @@ const ChatSupport: React.FC = () => {
     const initialize = async () => {
       const returnParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
       const guestReturn = returnParams.get('support-chat');
-      if (guestReturn) {
+      if (guestReturn && guestReturn.includes(':')) {
         const separator = guestReturn.indexOf(':');
         const chatId = separator > 0 ? guestReturn.slice(0, separator) : '';
         const accessToken = separator > 0 ? guestReturn.slice(separator + 1) : '';
@@ -218,6 +255,30 @@ const ChatSupport: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    const chatId = new URLSearchParams(window.location.hash.replace(/^#/, '')).get('support-chat');
+    if (!chatId || chatId.includes(':')) return;
+    let cancelled = false;
+    window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+    setIsOpen(true);
+    setIsMinimized(false);
+    const openAccountConversation = async () => {
+      try {
+        const response = await apiClient.getSupportChatHistory();
+        if (!response.success) throw new Error(response.message || 'Sign in to open this support conversation.');
+        const entry = response.data?.find(item => item.chatId === chatId);
+        if (!entry) throw new Error('This conversation is not available in the signed-in account.');
+        if (cancelled) return;
+        openPastChat(entry);
+        setChatError('');
+      } catch (error) {
+        if (!cancelled) setChatError(error instanceof Error ? error.message : 'This support conversation could not be opened.');
+      }
+    };
+    void openAccountConversation();
+    return () => { cancelled = true; };
+  }, [pathname]);
+
+  useEffect(() => {
     if (!chatCredentials || (!isOpen && !isHumanSupportRequested)) return;
     // Initialize socket connection
     let socketUrl = process.env.NEXT_PUBLIC_SOCKET_URL || process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
@@ -225,8 +286,7 @@ const ChatSupport: React.FC = () => {
     if (!process.env.NEXT_PUBLIC_SOCKET_URL && socketUrl.includes('/api')) {
       socketUrl = socketUrl.replace(/\/api$/, '');
     }
-    const authToken = localStorage.getItem('sitemendr_auth_token') || localStorage.getItem('token');
-    socketRef.current = io(socketUrl, { auth: { chatToken: chatCredentials.chatToken, ...(authToken ? { token: authToken } : {}) } });
+    socketRef.current = io(socketUrl, { auth: { chatToken: chatCredentials.chatToken, ...(socketAuthToken ? { token: socketAuthToken } : {}) } });
 
     socketRef.current.on('connect', () => {
       setIsSocketConnected(true);
@@ -262,10 +322,10 @@ const ChatSupport: React.FC = () => {
           setUnreadCount(history.filter(msg => msg.sender === 'agent' && new Date(msg.timestamp).getTime() > lastReadAt).length);
         }
         setMessages(history.map(msg => ({
-          id: msg.id,
-          text: msg.text,
+          ...msg,
           sender: msg.sender as 'user' | 'bot' | 'agent',
-          timestamp: new Date(msg.timestamp)
+          timestamp: new Date(msg.timestamp),
+          attachments: Array.isArray(msg.attachments) ? msg.attachments : []
         })));
       }
     });
@@ -312,7 +372,7 @@ const ChatSupport: React.FC = () => {
       if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
       socketRef.current?.disconnect();
     };
-  }, [chatCredentials, isOpen, isHumanSupportRequested]);
+  }, [chatCredentials, isOpen, isHumanSupportRequested, socketAuthToken]);
 
   const ensureChatSession = async () => {
     if (chatCredentials) return;
@@ -493,7 +553,7 @@ const ChatSupport: React.FC = () => {
     }
     setIsLoading(true);
     setChatError('');
-    socketRef.current.emit('request_agent', { chatId: chatCredentials.chatId, type, ...(contact ? { guestContact: contact } : {}) }, (result: { success: boolean; message?: string; available?: boolean }) => {
+    socketRef.current.emit('request_agent', { chatId: chatCredentials.chatId, type, ...(contact ? { guestContact: contact } : {}) }, (result: { success: boolean; message?: string; available?: boolean; status?: 'online' | 'away' | 'offline'; connected?: boolean }) => {
       if (!result?.success) {
         setChatError(result?.message || 'Your request could not be sent.');
         setIsLoading(false);
@@ -505,7 +565,11 @@ const ChatSupport: React.FC = () => {
       const botMsg: Message = {
         id: Date.now().toString(),
         text: result.available === false
-          ? 'The team is offline right now. Your request and conversation have been saved, and the team will reply here when they are available. You can close this chat and return later.'
+          ? result.status === 'away'
+            ? 'Support is away right now. Your request and conversation are saved, and the team can reply here when they return. You can close this chat and come back later.'
+            : result.status === 'offline'
+              ? 'Support is offline right now. Your request and conversation are saved, and the team can reply here when support is back. You can close this chat and return later.'
+              : 'No agent is connected right now. Your request and conversation are saved, and the team can reply here when an agent is available. You can close this chat and return later.'
           : 'Your request is in the support queue. A Sitemendr agent will join this conversation here.',
         sender: 'bot',
         timestamp: new Date(),

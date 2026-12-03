@@ -13,13 +13,14 @@ export default function DashboardPage() {
   const pathname = usePathname();
   const routeTab = pathname.split('/').filter(Boolean)[1];
   const initialTab = routeTab || 'dashboard';
+  const loginWithReturnPath = useCallback(() => `/login?redirect=${encodeURIComponent(`${pathname}${window.location.hash}`)}`, [pathname]);
 
   const checkAuthStatus = useCallback(async () => {
   try {
   const token = localStorage.getItem('sitemendr_auth_token');
   if (!token) {
   setLoading(false);
-  router.push('/login');
+  router.push(loginWithReturnPath());
   return;
   }
 
@@ -34,17 +35,17 @@ export default function DashboardPage() {
   } else if (data.user.role === 'admin') {
   router.push('/admin');
   } else {
-  router.push('/login');
+  router.push(loginWithReturnPath());
   }
   } else {
-  router.push('/login');
+  router.push(loginWithReturnPath());
   }
   } catch (error) {
   console.error('Auth check failed:', error);
-  router.push('/login');
+  router.push(loginWithReturnPath());
   }
   setLoading(false);
-  }, [router]);
+  }, [loginWithReturnPath, pathname, router]);
 
   useEffect(() => {
   checkAuthStatus();
@@ -55,6 +56,7 @@ export default function DashboardPage() {
   localStorage.removeItem('user');
   localStorage.removeItem('sitemendr_client_user');
   localStorage.removeItem('sitemendr_admin_user');
+  window.dispatchEvent(new Event('sitemendr:auth-changed'));
   setIsAuthenticated(false);
   router.push('/');
   };

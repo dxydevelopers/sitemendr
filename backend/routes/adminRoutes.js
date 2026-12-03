@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const { body } = require('express-validator');
+const rateLimit = require('express-rate-limit');
 const adminController = require('../controllers/admin');
 const blogController = require('../controllers/blogController');
 const analyticsController = require('../controllers/analyticsController');
@@ -8,6 +9,7 @@ const { authenticate, requireAdmin } = require('../middleware/auth');
 const { validate } = require('../middleware/validator');
 const logger = require('../config/logger');
 const repairController = require('../controllers/repairController');
+const supportController = require('../controllers/supportController');
 
 // All admin routes require authentication and admin role
 router.use((req, res, next) => {
@@ -112,6 +114,7 @@ router.delete('/milestones/:id', adminController.deleteMilestone);
 // Enforcement Settings
 router.get('/support-chat/knowledge', adminController.getSupportChatKnowledge);
 router.put('/support-chat/knowledge', adminController.updateSupportChatKnowledge);
+router.post('/support-chat/preview', rateLimit({ windowMs: 60 * 1000, limit: 8, standardHeaders: true, legacyHeaders: false, message: { success: false, message: 'Preview limit reached. Wait a minute and try again.' } }), supportController.previewSupportChatKnowledge);
 router.get('/support-chat/prompts', adminController.getSupportChatPrompts);
 router.put('/support-chat/prompts', adminController.updateSupportChatPrompts);
 router.get('/settings/enforcement', adminController.getEnforcementSettings);

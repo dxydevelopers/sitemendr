@@ -189,10 +189,11 @@ const groq = process.env.GROQ_API_KEY ? new Groq({ apiKey: process.env.GROQ_API_
 exports.chatWithSupport = async (req, res) => {
   const requestStartedAt = Date.now();
   try {
+    const knowledgePreview = req.admin?.role === 'admin' && req.body?.preview === true;
     const message = typeof req.body.message === 'string' ? req.body.message.trim() : '';
     const { history = [], chatId, chatToken } = req.body;
-    if (!message || message.length > 4000) {
-      return res.status(400).json({ success: false, message: 'Write a message of up to 4,000 characters.' });
+    if (!message || message.length > (knowledgePreview ? 1200 : 4000)) {
+      return res.status(400).json({ success: false, message: knowledgePreview ? 'Enter a sample question of up to 1,200 characters.' : 'Write a message of up to 4,000 characters.' });
     }
     if (!Array.isArray(history) || history.length > 10 || history.some(item =>
       !item || !['user', 'assistant'].includes(item.sender) || typeof item.text !== 'string' || item.text.length > 2000
@@ -201,7 +202,7 @@ exports.chatWithSupport = async (req, res) => {
     }
 
     let session = null;
-    if (chatId !== undefined || chatToken !== undefined) {
+    if (!knowledgePreview && (chatId !== undefined || chatToken !== undefined)) {
       if (typeof chatId !== 'string' || typeof chatToken !== 'string' || !process.env.JWT_SECRET) {
         return res.status(401).json({ success: false, message: 'Your support chat session is invalid. Refresh the chat and try again.' });
       }
@@ -229,8 +230,8 @@ exports.chatWithSupport = async (req, res) => {
       await prisma.chatSession.update({ where: { id: session.id }, data: { lastClientMessageAt: new Date() } });
     }
 
-    const knowledgeSetting = await prisma.setting.findUnique({ where: { key: 'support_chat_knowledge' }, select: { value: true } }).catch(() => null);
-    const knowledge = normalizeSupportChatKnowledge(knowledgeSetting?.value || DEFAULT_SUPPORT_CHAT_KNOWLEDGE);
+    const knowledgeSetting = knowledgePreview ? null : await prisma.setting.findUnique({ where: { key: 'support_chat_knowledge' }, select: { value: true } }).catch(() => null);
+    const knowledge = normalizeSupportChatKnowledge(knowledgePreview ? req.body.knowledge : knowledgeSetting?.value || DEFAULT_SUPPORT_CHAT_KNOWLEDGE);
     let accountContext = '';
     if (session && req.user?.userId && session.userId === req.user.userId) {
       try {
@@ -252,6 +253,7 @@ CONVERSATION STYLE:
 - Use plain text. Avoid markdown, numbered lists, bold markers, and unnecessary headings.
 - Give a page path only when it appears in verified guidance; use a relative link such as /forgot-password rather than guessing a domain.
 - For a specific build decision, direct the client to that build's conversation in My Sites. For a website fault, direct them to Repair. Explain the route briefly.
+- If the client wants a person, direct them to the visible "Talk to a person" or "Need a person? Request an agent" control. Do not claim that a handoff was requested or an agent connected unless the app confirms it.
 - For guest human support, collect contact details only at handoff. Never request passwords, payment-card data, verification codes, or reset links.
 - If asked about unrelated topics, politely bring the conversation back to Sitemendr help.
 
@@ -336,4 +338,17 @@ ${accountContext || 'No verified client-specific records were loaded for this qu
     logger.error('SUPPORT_CHAT_ERROR:', error);
     res.status(500).json({ success: false, message: 'AI Assistant is temporarily unavailable' });
   }
+};
+
+exports.previewSupportChatKnowledge = async (req, res) => {
+  const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+  const knowledge = req.body?.knowledge;
+  if (!message || message.length > 1200 || !Array.isArray(knowledge?.articles) || knowledge.articles.length > 24) {
+    return res.status(400).json({ success: false, message: 'Enter a sample question and provide up to 24 knowledge articles.' });
+  }
+  if (knowledge.articles.some(article => !article || typeof article !== 'object' || typeof article.id !== 'string' || typeof article.title !== 'string' || typeof article.content !== 'string' || article.title.length > 120 || article.content.length > 6000 || (article.keywords !== undefined && (!Array.isArray(article.keywords) || article.keywords.length > 30 || article.keywords.some(keyword => typeof keyword !== 'string' || keyword.length > 48))))) {
+    return res.status(400).json({ success: false, message: 'One or more draft articles are invalid.' });
+  }
+  req.body = { message, history: [], knowledge, preview: true };
+  return exports.chatWithSupport(req, res);
 };
