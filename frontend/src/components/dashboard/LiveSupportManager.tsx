@@ -1,12 +1,29 @@
-import React, { useState, useEffect, useRef } from 'react';
+﻿import React, { useState, useEffect, useRef } from 'react';
+import Image from 'next/image';
 import { io, Socket } from 'socket.io-client';
-import { MessageSquare, Send, User, Bot, CheckCircle2 } from 'lucide-react';
+import { ArrowLeft, BookOpen, CheckCircle2, CircleUserRound, Clock3, Info, Mail, MessageSquare, Paperclip, Phone, Search, Send, ShieldCheck, User, Wifi, WifiOff, X, Globe2, AlertCircle, SlidersHorizontal } from 'lucide-react';
+import type { SupportChatAttachment } from '@/lib/api';
+import SupportChatPromptSettings from './SupportChatPromptSettings';
+import SupportChatKnowledgeSettings from './SupportChatKnowledgeSettings';
 
 interface ChatSessionData {
   chatId: string;
   type: string;
   timestamp: string;
   status: string;
+  contact?: ChatContact;
+  lastMessage?: string;
+  hasUnread?: boolean;
+  assignedAdminId?: string | null;
+  assignedAdminName?: string | null;
+}
+
+interface ChatContact {
+  name: string;
+  email: string;
+  phone: string;
+  authenticated: boolean;
+  sites?: Array<{ id: string; name: string; domain?: string | null; status: string }>;
 }
 
 interface ChatSession {
@@ -14,7 +31,13 @@ interface ChatSession {
   type: string;
   timestamp: Date;
   messages: Message[];
-  status: 'active' | 'waiting' | 'closed';
+  status: 'active' | 'waiting' | 'closed' | 'inactive';
+  contact: ChatContact;
+  lastMessage?: string;
+  hasUnread: boolean;
+  assignedAdminId: string | null;
+  assignedAdminName: string | null;
+  lastClientMessageAt?: Date | null;
 }
 
 interface Message {
@@ -22,7 +45,10 @@ interface Message {
   text: string;
   sender: 'user' | 'bot' | 'agent';
   timestamp: Date;
+  attachments?: SupportChatAttachment[];
 }
+
+interface SupportAgent { id: string; name: string }
 
 const LiveSupportManager: React.FC = () => {
   const [sessions, setSessions] = useState<ChatSession[]>([]);
@@ -31,11 +57,69 @@ const LiveSupportManager: React.FC = () => {
   const [message, setMessage] = useState('');
   const [chatError, setChatError] = useState('');
   const [connected, setConnected] = useState(false);
+  const [queueReady, setQueueReady] = useState(false);
   const [sending, setSending] = useState(false);
+  const [clientIsTyping, setClientIsTyping] = useState(false);
+  const [searchTerm, setSearchTerm] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'waiting' | 'active' | 'closed' | 'inactive'>('all');
+  const [queueView, setQueueView] = useState<'inbox' | 'history'>('inbox');
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [supportAvailability, setSupportAvailability] = useState<'online' | 'away' | 'offline'>('online');
+  const [supportAgentConnected, setSupportAgentConnected] = useState(false);
+  const [resolvePanelOpen, setResolvePanelOpen] = useState(false);
+  const [resolutionNote, setResolutionNote] = useState('');
+  const [resolving, setResolving] = useState(false);
+  const [supportAgents, setSupportAgents] = useState<SupportAgent[]>([]);
+  const [activeView, setActiveView] = useState<'inbox' | 'prompts' | 'knowledge'>('inbox');
   const socketRef = useRef<Socket | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const adminTypingRef = useRef(false);
+  const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const activeChat = sessions.find(s => s.chatId === selectedChatId);
+  const attachmentHref = (url?: string) => url ? new URL(url, process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000').toString() : '#';
+  const waitingCount = sessions.filter(session => session.status === 'waiting').length;
+  const activeCount = sessions.filter(session => session.status === 'active').length;
+  const unreadCount = sessions.filter(session => session.hasUnread && !['closed', 'inactive'].includes(session.status)).length;
+  const openCount = waitingCount + activeCount;
+  const historyCount = sessions.filter(session => ['closed', 'inactive'].includes(session.status)).length;
+  const filters: Array<{ id: typeof statusFilter; label: string }> = queueView === 'inbox'
+    ? [{ id: 'all', label: 'All open' }, { id: 'waiting', label: 'Waiting' }, { id: 'active', label: 'Active' }]
+    : [{ id: 'all', label: 'All history' }, { id: 'closed', label: 'Resolved' }, { id: 'inactive', label: 'Inactive' }];
+  const visibleSessions = sessions
+    .filter(session => queueView === 'inbox' ? ['waiting', 'active'].includes(session.status) : ['closed', 'inactive'].includes(session.status))
+    .filter(session => statusFilter === 'all' || session.status === statusFilter)
+    .filter(session => {
+      const query = searchTerm.trim().toLowerCase();
+      if (!query) return true;
+      return [session.contact.name, session.contact.email, session.contact.phone, session.type, session.chatId, session.lastMessage]
+        .some(value => value?.toLowerCase().includes(query));
+    })
+    .sort((a, b) => {
+      if (queueView === 'inbox') {
+        const priority = (session: ChatSession) => (session.status === 'waiting' ? 2 : 0) + (session.hasUnread ? 1 : 0);
+        const priorityDifference = priority(b) - priority(a);
+        if (priorityDifference) return priorityDifference;
+        if (a.status === 'waiting' && b.status === 'waiting') return a.timestamp.getTime() - b.timestamp.getTime();
+      }
+      return b.timestamp.getTime() - a.timestamp.getTime();
+    });
+  const formatListTime = (date: Date) => new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(date);
+  const formatWaitTime = (date: Date) => {
+    const minutes = Math.max(0, Math.floor((Date.now() - date.getTime()) / 60000));
+    return minutes < 1 ? 'Waiting now' : minutes < 60 ? `Waiting ${minutes}m` : `Waiting ${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+  };
+  const formatMessageTime = (date: Date) => new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }).format(date);
+
+  const updateAvailability = (status: 'online' | 'away' | 'offline') => {
+    if (!socketRef.current?.connected) { setChatError('Connect to the support queue before changing availability.'); return; }
+    socketRef.current.emit('set_support_availability', { status }, (result: { success: boolean; status?: 'online' | 'away' | 'offline'; connected?: boolean; message?: string }) => {
+      if (!result.success) { setChatError(result.message || 'Support availability could not be updated.'); return; }
+      if (result.status) setSupportAvailability(result.status);
+      if (typeof result.connected === 'boolean') setSupportAgentConnected(result.connected);
+      setChatError('');
+    });
+  };
 
   useEffect(() => {
   selectedChatIdRef.current = selectedChatId;
@@ -50,13 +134,33 @@ const LiveSupportManager: React.FC = () => {
 
   socketRef.current.on('connect', () => {
   setConnected(true);
-  socketRef.current?.emit('admin_join', (result: { success: boolean; message?: string }) => {
+  socketRef.current?.emit('admin_join', (result: { success: boolean; message?: string; status?: 'online' | 'away' | 'offline'; connected?: boolean }) => {
+  setQueueReady(true);
   if (!result?.success) setChatError(result?.message || 'Admin support access could not be verified.');
-  else setChatError('');
+  else { setChatError(''); if (result.status) setSupportAvailability(result.status); setSupportAgentConnected(Boolean(result.connected)); }
   });
   });
-  socketRef.current.on('disconnect', () => setConnected(false));
-  socketRef.current.on('connect_error', () => { setConnected(false); setChatError('Live chat connection failed. Check the API connection and sign-in.'); });
+  socketRef.current.on('disconnect', () => { setConnected(false); setQueueReady(false); });
+  socketRef.current.on('support_availability', (data: { status?: 'online' | 'away' | 'offline'; connected?: boolean }) => {
+    if (data.status) setSupportAvailability(data.status);
+    if (typeof data.connected === 'boolean') setSupportAgentConnected(data.connected);
+  });
+  socketRef.current.on('support_agents', (data: SupportAgent[]) => setSupportAgents(Array.isArray(data) ? data : []));
+  socketRef.current.on('support_assignment_update', (data: { chatId: string; adminId: string | null; adminName: string | null }) => {
+    setSessions(previous => previous.map(session => session.chatId === data.chatId ? { ...session, assignedAdminId: data.adminId, assignedAdminName: data.adminName } : session));
+  });
+  socketRef.current.on('support_inbox_update', (data: { chatId: string; hasUnread?: boolean; lastMessage?: string; timestamp?: string }) => {
+    setSessions(previous => previous.map(session => session.chatId === data.chatId ? {
+      ...session,
+      ...(typeof data.hasUnread === 'boolean' ? { hasUnread: data.hasUnread } : {}),
+      ...(typeof data.lastMessage === 'string' ? { lastMessage: data.lastMessage } : {}),
+      ...(data.timestamp ? { timestamp: new Date(data.timestamp) } : {})
+    } : session));
+  });
+  socketRef.current.on('typing_status', (data: { chatId: string; sender: 'user' | 'agent'; isTyping: boolean }) => {
+  if (data.chatId === selectedChatIdRef.current && data.sender === 'user') setClientIsTyping(data.isTyping);
+  });
+  socketRef.current.on('connect_error', () => { setConnected(false); setQueueReady(false); setChatError('Live chat connection failed. Check the API connection and sign-in.'); });
 
   socketRef.current.on('active_sessions', (data: ChatSessionData[]) => {
   setSessions(current => data.map(s => ({
@@ -64,7 +168,12 @@ const LiveSupportManager: React.FC = () => {
   type: s.type,
   timestamp: new Date(s.timestamp),
   messages: current.find(existing => existing.chatId === s.chatId)?.messages || [],
-  status: s.status as 'active' | 'waiting' | 'closed'
+  status: s.status as 'active' | 'waiting' | 'closed' | 'inactive',
+  lastMessage: s.lastMessage,
+  hasUnread: Boolean(s.hasUnread),
+  assignedAdminId: s.assignedAdminId || null,
+  assignedAdminName: s.assignedAdminName || null,
+  contact: s.contact || current.find(existing => existing.chatId === s.chatId)?.contact || { name: '', email: '', phone: '', authenticated: false }
   })));
   });
 
@@ -80,26 +189,34 @@ const LiveSupportManager: React.FC = () => {
   }));
   });
 
-  socketRef.current.on('new_support_request', (data: { chatId: string, type: string, timestamp: string }) => {
+  socketRef.current.on('new_support_request', (data: { chatId: string, type: string, timestamp: string, contact?: ChatContact }) => {
   setSessions(prev => {
   if (prev.find(s => s.chatId === data.chatId)) return prev.map(s => s.chatId === data.chatId
-  ? { ...s, type: data.type, timestamp: new Date(data.timestamp), status: 'waiting' }
+  ? { ...s, type: data.type, timestamp: new Date(data.timestamp), status: 'waiting', hasUnread: true, contact: data.contact || s.contact }
   : s);
   return [...prev, {
   chatId: data.chatId,
   type: data.type,
   timestamp: new Date(data.timestamp),
   messages: [],
-  status: 'waiting'
+  status: 'waiting',
+  lastMessage: '',
+  hasUnread: true,
+  assignedAdminId: null,
+  assignedAdminName: null,
+  contact: data.contact || { name: '', email: '', phone: '', authenticated: false }
   }];
   });
   });
 
   socketRef.current.on('receive_message', (data: Message & { chatId: string }) => {
+  if (data.sender === 'user' && data.chatId === selectedChatIdRef.current) setClientIsTyping(false);
   setSessions(prev => prev.map(s => {
   if (s.chatId === data.chatId) {
   return {
   ...s,
+  lastMessage: data.text,
+  timestamp: new Date(data.timestamp),
   messages: s.messages.some(message => message.id === data.id) ? s.messages : [...s.messages, { ...data, timestamp: new Date(data.timestamp) }]
   };
   }
@@ -108,17 +225,26 @@ const LiveSupportManager: React.FC = () => {
   });
 
   return () => {
+  if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
   socketRef.current?.disconnect();
   };
   }, []);
 
   const joinChat = (chatId: string) => {
+  if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
+  if (adminTypingRef.current && selectedChatIdRef.current) socketRef.current?.emit('set_typing', { chatId: selectedChatIdRef.current, isTyping: false });
+  adminTypingRef.current = false;
+  setClientIsTyping(false);
   setSelectedChatId(chatId);
+  setSessions(previous => previous.map(session => session.chatId === chatId ? { ...session, hasUnread: false } : session));
+  setResolvePanelOpen(false);
+  setResolutionNote('');
+  setDetailsOpen(false);
   setChatError('');
   if (!socketRef.current?.connected || !connected) { setChatError('Live chat is disconnected. Reconnect before opening a conversation.'); return; }
   socketRef.current.emit('join_chat', chatId, (result: { success: boolean; message?: string }) => {
   if (!result?.success) { setChatError(result?.message || 'Could not open this conversation.'); return; }
-  if (sessions.find(session => session.chatId === chatId)?.status === 'closed') return;
+  if (['closed', 'inactive'].includes(sessions.find(session => session.chatId === chatId)?.status || '')) return;
   socketRef.current?.emit('agent_joined', { chatId }, (joined: { success: boolean; message?: string }) => {
   if (!joined?.success) { setChatError(joined?.message || 'Could not join this conversation.'); return; }
   setSessions(prev => prev.map(s => s.chatId === chatId ? { ...s, status: 'active' } : s));
@@ -126,30 +252,78 @@ const LiveSupportManager: React.FC = () => {
   });
   };
 
+  const handleAdminMessageChange = (value: string) => {
+  setMessage(value);
+  if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
+  if (!selectedChatId || !value.trim() || !['waiting', 'active'].includes(activeChat?.status || '')) {
+  if (adminTypingRef.current && selectedChatId) socketRef.current?.emit('set_typing', { chatId: selectedChatId, isTyping: false });
+  adminTypingRef.current = false;
+  return;
+  }
+  if (!adminTypingRef.current) socketRef.current?.emit('set_typing', { chatId: selectedChatId, isTyping: true });
+  adminTypingRef.current = true;
+  typingTimeoutRef.current = setTimeout(() => {
+  if (adminTypingRef.current && selectedChatIdRef.current) socketRef.current?.emit('set_typing', { chatId: selectedChatIdRef.current, isTyping: false });
+  adminTypingRef.current = false;
+  }, 1200);
+  };
+
   const handleSendMessage = (e: React.FormEvent) => {
   e.preventDefault();
   const content = message.trim();
   if (!content || !selectedChatId || sending) return;
+  if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
+  if (adminTypingRef.current) socketRef.current?.emit('set_typing', { chatId: selectedChatId, isTyping: false });
+  adminTypingRef.current = false;
+  setClientIsTyping(false);
   if (!socketRef.current?.connected) { setChatError('Live chat is disconnected. The reply was not sent.'); return; }
   setSending(true); setChatError('');
   socketRef.current.emit('send_message', { chatId: selectedChatId, text: content }, (result: { success: boolean; data?: Message; message?: string }) => {
   setSending(false);
   if (!result?.success || !result.data) { setChatError(result?.message || 'The reply could not be sent.'); return; }
   setSessions(prev => prev.map(s => s.chatId === selectedChatId
-  ? { ...s, messages: s.messages.some(item => item.id === result.data?.id) ? s.messages : [...s.messages, { ...result.data!, timestamp: new Date(result.data!.timestamp) }] }
+  ? { ...s, lastMessage: content, timestamp: new Date(result.data!.timestamp), messages: s.messages.some(item => item.id === result.data?.id) ? s.messages : [...s.messages, { ...result.data!, timestamp: new Date(result.data!.timestamp) }] }
   : s));
   setMessage('');
   });
   };
 
-  const closeChat = () => {
-  if (!selectedChatId || activeChat?.status === 'closed' || !socketRef.current?.connected || !window.confirm('Close this live support conversation? The history will remain available to admins.')) return;
-  setChatError('');
-  socketRef.current.emit('close_chat', { chatId: selectedChatId }, (result: { success: boolean; message?: string }) => {
-  if (!result?.success) { setChatError(result?.message || 'Could not close this conversation.'); return; }
-  setSessions(prev => prev.filter(session => session.chatId !== selectedChatId));
-  setSelectedChatId(null);
-  });
+  const resolveChat = () => {
+    if (!selectedChatId || activeChat?.status === 'closed' || !socketRef.current?.connected || resolving) return;
+    const chatId = selectedChatId;
+    const note = resolutionNote.trim();
+    if (note.length > 4000) { setChatError('Keep the closing note under 4,000 characters.'); return; }
+    setResolving(true);
+    setChatError('');
+    const finishResolution = () => {
+      socketRef.current?.emit('close_chat', { chatId }, (result: { success: boolean; message?: string }) => {
+        setResolving(false);
+        if (!result?.success) { setChatError(result?.message || 'Could not resolve this conversation.'); return; }
+        setClientIsTyping(false);
+        setResolvePanelOpen(false);
+        setResolutionNote('');
+        setSessions(prev => prev.map(session => session.chatId === chatId ? { ...session, status: 'closed', hasUnread: false } : session));
+      });
+    };
+    if (!note) { finishResolution(); return; }
+    socketRef.current.emit('send_message', { chatId, text: note }, (sent: { success: boolean; data?: Message; message?: string }) => {
+      if (!sent.success || !sent.data) { setResolving(false); setChatError(sent.message || 'The closing note could not be sent.'); return; }
+      setSessions(prev => prev.map(session => session.chatId === chatId ? {
+        ...session,
+        lastMessage: sent.data!.text,
+        timestamp: new Date(sent.data!.timestamp),
+        messages: session.messages.some(existing => existing.id === sent.data!.id) ? session.messages : [...session.messages, { ...sent.data!, timestamp: new Date(sent.data!.timestamp) }]
+      } : session));
+      finishResolution();
+    });
+  };
+
+  const assignChat = (adminId: string) => {
+    if (!selectedChatId || !socketRef.current?.connected) return;
+    setChatError('');
+    socketRef.current.emit('assign_chat', { chatId: selectedChatId, adminId }, (result: { success: boolean; message?: string }) => {
+      if (!result.success) setChatError(result.message || 'Conversation assignment could not be updated.');
+    });
   };
 
   useEffect(() => {
@@ -157,125 +331,165 @@ const LiveSupportManager: React.FC = () => {
   }, [activeChat?.messages]);
 
   return (
-  <div className="grid lg:grid-cols-12 gap-8 h-[700px] animate-fade-in font-mono">
-  {/* Sessions List */}
-  <div className="lg:col-span-4 flex flex-col bg-white/[0.01] border border-white/5 rounded-[32px] overflow-hidden">
-  <div className="p-6 border-b border-white/5">
-  <h3 className="text-xs font-semibold text-ai-blue">Live Chat</h3>
-  <p className={`mt-2 text-[10px] ${connected ? 'text-emerald-300/70' : 'text-amber-200/70'}`}>{connected ? 'Connected to support queue' : 'Connecting to support…'}</p>
-  </div>
-  <div className="flex-1 overflow-y-auto p-4 space-y-3">
-  {sessions.length === 0 ? (
-  <div className="p-10 text-center opacity-30">
-  <p className="text-[8px] font-semibold ">No active signals...</p>
-  </div>
-  ) : (
-  sessions.map(s => (
-  <button
-  key={s.chatId}
-  onClick={() => joinChat(s.chatId)}
-  className={`w-full text-left p-5 rounded-2xl border transition-all ${
-  selectedChatId === s.chatId 
-  ? 'bg-ai-blue/10 border-ai-blue/30' 
-  : 'bg-white/[0.02] border-white/5 hover:bg-white/[0.04]'
-  }`}
-  >
-  <div className="flex justify-between items-start mb-2">
-  <span className={`text-[8px] font-semibold px-2 py-0.5 rounded ${
-  s.status === 'waiting' ? 'bg-orange-500/20 text-orange-500' : s.status === 'closed' ? 'bg-white/10 text-white/45' : 'bg-expert-green/20 text-expert-green'
-  }`}>
-  {s.status}
-  </span>
-  <span className="text-[7px] font-mono text-medium-gray ">
-  {s.timestamp.toLocaleTimeString()}
-  </span>
-  </div>
-  <h4 className="text-[11px] font-semibold mb-1">REQ_TYPE: {s.type}</h4>
-  <p className="text-[9px] text-medium-gray font-mono truncate">ID: {s.chatId}</p>
-  </button>
-  ))
-  )}
-  </div>
-  </div>
+    <section className="flex h-[min(calc(100dvh_-_12rem),860px)] min-h-[min(460px,calc(100dvh_-_12rem))] flex-col overflow-hidden font-sans text-white">
+      <header className="mb-4 flex shrink-0 flex-wrap items-center justify-between gap-3 sm:mb-5">
+        <div className="min-w-0">
+          <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">Live Chat</h1>
+          <p className="mt-1 text-xs text-white/48 sm:text-sm">{activeView === 'inbox' ? 'Respond to client and guest conversations.' : activeView === 'prompts' ? 'Manage the starter questions clients see.' : 'Manage verified information used to answer client questions.'}</p>
+        </div>
+        {activeView === 'inbox' && <div className="flex flex-wrap items-center justify-end gap-2 sm:gap-3">
+          <label className="inline-flex min-h-9 items-center gap-2 border border-white/10 bg-white/[.025] px-2.5">
+            <span className={'h-1.5 w-1.5 rounded-full ' + (supportAvailability === 'online' && supportAgentConnected ? 'bg-emerald-300' : supportAvailability === 'away' ? 'bg-amber-200' : 'bg-white/35')} />
+            <span className="text-[10px] text-white/48">Support</span>
+            <select aria-label="Support availability" value={supportAvailability} onChange={event => updateAvailability(event.target.value as 'online' | 'away' | 'offline')} className="bg-transparent text-[11px] font-medium capitalize text-white outline-none focus-visible:ring-2 focus-visible:ring-sky-200/70">
+              <option value="online" className="bg-[#0b1017]">Online</option><option value="away" className="bg-[#0b1017]">Away</option><option value="offline" className="bg-[#0b1017]">Offline</option>
+            </select>
+          </label>
+          <span className={'inline-flex min-h-8 items-center gap-1.5 text-[10px] ' + (connected ? 'text-emerald-200/75' : 'text-amber-100/75')}>
+            {connected ? <Wifi className="h-3.5 w-3.5" /> : <WifiOff className="h-3.5 w-3.5" />}{connected ? 'Connected' : 'Reconnecting'}
+          </span>
+          <div className="hidden h-8 items-center gap-3 border-l border-white/10 pl-3 text-xs sm:flex">
+            <span className="text-white/50"><b className="mr-1.5 font-semibold text-amber-200">{waitingCount}</b>waiting</span>
+            <span className="text-white/50"><b className="mr-1.5 font-semibold text-emerald-200">{activeCount}</b>active</span>
+            <span className="text-white/50"><b className="mr-1.5 font-semibold text-sky-100">{unreadCount}</b>unread</span>
+          </div>
+        </div>}
+      </header>
 
-  {/* Chat Interface */}
-  <div className="lg:col-span-8 bg-white/[0.01] border border-white/5 rounded-[32px] overflow-hidden flex flex-col relative">
-  {activeChat ? (
-  <>
-  <div className="p-5 sm:p-8 border-b border-white/5 flex flex-wrap justify-between items-center gap-4 bg-white/[0.01]">
-  <div>
-  <h3 className="text-sm font-semibold flex items-center gap-3">
-  <span className="w-1.5 h-1.5 rounded-full bg-expert-green animate-pulse"></span>
-  {activeChat.status === 'closed' ? 'Closed conversation' : activeChat.status === 'waiting' ? 'Waiting for agent' : 'Active chat'}: {activeChat.chatId}
-  </h3>
-  <p className="text-[9px] font-mono text-medium-gray ">Queue: {activeChat.type.toUpperCase()} support</p>
-  </div>
-  {activeChat.status !== 'closed' && <button type="button" onClick={closeChat} className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-white/10 px-3 text-xs font-semibold text-white/65 transition hover:border-emerald-300/25 hover:bg-emerald-300/[.06] hover:text-emerald-200"><CheckCircle2 className="h-4 w-4" />Close chat</button>}
-  </div>
+      <div role="tablist" aria-label="Live Chat workspace" className="mb-3 flex shrink-0 items-center gap-1 border-b border-white/[.08]">
+        <button type="button" role="tab" aria-selected={activeView === 'inbox'} onClick={() => setActiveView('inbox')} className={'inline-flex min-h-10 items-center gap-2 border-b-2 px-3 text-xs font-medium transition ' + (activeView === 'inbox' ? 'border-sky-200 text-sky-100' : 'border-transparent text-white/45 hover:text-white/75')}><MessageSquare className="h-3.5 w-3.5" />Inbox<span className="text-[10px] text-white/38">{openCount}</span></button>
+        <button type="button" role="tab" aria-selected={activeView === 'prompts'} onClick={() => setActiveView('prompts')} className={'inline-flex min-h-10 items-center gap-2 border-b-2 px-3 text-xs font-medium transition ' + (activeView === 'prompts' ? 'border-sky-200 text-sky-100' : 'border-transparent text-white/45 hover:text-white/75')}><SlidersHorizontal className="h-3.5 w-3.5" />Prompts</button>
+        <button type="button" role="tab" aria-selected={activeView === 'knowledge'} onClick={() => setActiveView('knowledge')} className={'inline-flex min-h-10 items-center gap-2 border-b-2 px-3 text-xs font-medium transition ' + (activeView === 'knowledge' ? 'border-sky-200 text-sky-100' : 'border-transparent text-white/45 hover:text-white/75')}><BookOpen className="h-3.5 w-3.5" />Knowledge</button>
+      </div>
 
-  <div className="flex-1 overflow-y-auto p-8 space-y-6 custom-scrollbar bg-black/20">
-  {activeChat.messages.length === 0 && (
-  <div className="flex justify-center italic text-medium-gray text-[10px] ">
-  Initializing secure channel...
-  </div>
-  )}
-  {activeChat.messages.map((msg, i) => (
-  <div key={i} className={`flex ${msg.sender === 'agent' ? 'justify-end' : 'justify-start'}`}>
-  <div className={`flex gap-4 max-w-[80%] ${msg.sender === 'agent' ? 'flex-row-reverse' : 'flex-row'}`}>
-  <div className={`w-8 h-8 rounded-full flex items-center justify-center border ${
-  msg.sender === 'agent' ? 'bg-ai-blue/20 border-ai-blue/30' : 'bg-white/5 border-white/10'
-  }`}>
-  {msg.sender === 'agent' ? <User className="w-4 h-4 text-ai-blue" /> : <Bot className="w-4 h-4" />}
-  </div>
-  <div className={`space-y-1 ${msg.sender === 'agent' ? 'items-end' : 'items-start'}`}>
-  <div className={`p-4 rounded-2xl ${
-  msg.sender === 'agent' 
-  ? 'bg-ai-blue text-white rounded-tr-none' 
-  : 'bg-white/5 border border-white/10 rounded-tl-none'
-  }`}>
-  <p className="text-[11px] font-medium ">{msg.text}</p>
-  </div>
-  <span className="text-[7px] font-mono text-medium-gray ">
-  {msg.sender.toUpperCase()} | {msg.timestamp.toLocaleTimeString()}
-  </span>
-  </div>
-  </div>
-  </div>
-  ))}
-  <div ref={messagesEndRef} />
-  </div>
+      {activeView === 'prompts' ? <SupportChatPromptSettings /> : activeView === 'knowledge' ? <SupportChatKnowledgeSettings /> : <>
+      {chatError && <div role="alert" className="mb-3 flex shrink-0 items-center justify-between gap-3 border border-rose-300/20 bg-rose-300/[.06] px-3 py-2.5 text-xs text-rose-100"><span>{chatError}</span><button type="button" onClick={() => setChatError('')} aria-label="Dismiss message" className="rounded p-1 text-rose-100/70 hover:bg-white/10 hover:text-white"><X className="h-4 w-4" /></button></div>}
+      <div className="relative grid min-h-0 flex-1 grid-cols-1 overflow-hidden border border-white/[.09] bg-[#090d13] shadow-[0_18px_50px_rgba(0,0,0,.18)] lg:grid-cols-[minmax(235px,.82fr)_minmax(0,1.55fr)] xl:grid-cols-[minmax(250px,290px)_minmax(0,1fr)_minmax(235px,280px)]">
+        <aside aria-label="Conversation inbox" className={(selectedChatId ? 'hidden' : 'flex') + ' min-h-0 min-w-0 flex-col border-r border-white/[.08] bg-[#0b1017] lg:flex'}>
+          <div className="shrink-0 border-b border-white/[.08] px-4 pb-3 pt-4 sm:px-5">
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <div><h2 className="text-sm font-semibold">{queueView === 'inbox' ? 'Inbox' : 'History'}</h2><p className="mt-0.5 text-[11px] text-white/42">{visibleSessions.length} {visibleSessions.length === 1 ? 'conversation' : 'conversations'}</p></div>
+              <span className="inline-flex items-center gap-1.5 text-[10px] text-white/42"><span className={'h-1.5 w-1.5 rounded-full ' + (connected ? 'bg-emerald-300' : 'bg-amber-200')} />{connected ? 'Live' : 'Reconnecting'}</span>
+            </div>
+            <label className="relative block">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-white/35" />
+              <input type="search" value={searchTerm} onChange={event => setSearchTerm(event.target.value)} placeholder="Search conversations" aria-label="Search conversations" className="h-10 w-full border border-white/[.1] bg-white/[.025] pl-9 pr-3 text-xs text-white outline-none transition placeholder:text-white/35 focus:border-sky-200/35 focus:ring-2 focus:ring-sky-200/10" />
+            </label>
+            <div role="group" aria-label="Conversation section" className="mt-3 grid grid-cols-2 border border-white/[.08] bg-white/[.02] p-1">
+              <button type="button" aria-pressed={queueView === 'inbox'} onClick={() => { setQueueView('inbox'); setStatusFilter('all'); setSelectedChatId(null); setDetailsOpen(false); }} className={'min-h-9 px-2 text-[11px] font-medium transition ' + (queueView === 'inbox' ? 'bg-sky-200/10 text-sky-100' : 'text-white/48 hover:text-white/80')}>Inbox <span className="ml-1 text-[10px] opacity-65">{openCount}</span>{unreadCount > 0 && <span className="ml-1.5 inline-grid h-4 min-w-4 place-items-center bg-sky-200 px-1 text-[9px] font-bold text-slate-950">{unreadCount > 99 ? '99+' : unreadCount}</span>}</button>
+              <button type="button" aria-pressed={queueView === 'history'} onClick={() => { setQueueView('history'); setStatusFilter('all'); setSelectedChatId(null); setDetailsOpen(false); }} className={'min-h-9 px-2 text-[11px] font-medium transition ' + (queueView === 'history' ? 'bg-sky-200/10 text-sky-100' : 'text-white/48 hover:text-white/80')}>History <span className="ml-1 text-[10px] opacity-65">{historyCount}</span></button>
+            </div>
+            <div role="group" aria-label="Filter conversations" className="mt-3 flex gap-1 overflow-x-auto pb-0.5">
+              {filters.map(filter => <button key={filter.id} type="button" aria-pressed={statusFilter === filter.id} onClick={() => setStatusFilter(filter.id)} className={'min-h-8 shrink-0 border-b-2 px-2 text-[10px] font-medium transition ' + (statusFilter === filter.id ? 'border-sky-200 text-sky-100' : 'border-transparent text-white/48 hover:text-white/80')}>{filter.label}{filter.id === 'waiting' && waitingCount > 0 ? <span className="ml-1.5 text-amber-200">{waitingCount}</span> : null}</button>)}
+            </div>
+          </div>
 
-  {chatError && <p role="alert" className="mx-6 mb-2 rounded-lg border border-rose-300/15 bg-rose-300/[.05] px-3 py-2 text-xs text-rose-200">{chatError}</p>}
-  {activeChat.status === 'closed' ? <div className="border-t border-white/5 p-5 text-center text-xs text-white/40">This conversation is closed. Its history is read-only.</div> : <form onSubmit={handleSendMessage} className="p-8 border-t border-white/5">
-  <div className="relative">
-  <input
-  placeholder="Type your response..."
-  className="w-full bg-white/[0.02] border border-white/5 rounded-2xl py-4 pl-6 pr-16 text-[11px] font-semibold focus:outline-none focus:border-ai-blue/50"
-  value={message}
-  onChange={(e) => setMessage(e.target.value)}
-  />
-  <button 
-  type="submit"
-  disabled={!message.trim() || sending || !connected}
-  className="absolute right-2 top-1/2 -translate-y-1/2 p-3 bg-ai-blue text-white rounded-xl hover:scale-105 transition-all shadow-lg shadow-ai-blue/20 disabled:opacity-50"
-  >
-  <Send className="w-4 h-4" />
-  </button>
-  </div>
-  </form>}
-  </>
-  ) : (
-  <div className="flex-1 flex flex-col items-center justify-center opacity-30 text-center p-20">
-  <div className="w-20 h-20 rounded-[32px] bg-white/[0.02] border border-white/5 flex items-center justify-center mb-6">
-  <MessageSquare className="w-8 h-8" />
-  </div>
-  <h3 className="text-xs font-semibold mb-3">Signal Intercept Pending</h3>
-  <p className="text-[9px] font-medium max-w-[250px] leading-relaxed ">Select a frequency from the transceiver to begin authorized communication</p>
-  </div>
-  )}
-  </div>
-  </div>
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+            {!queueReady && sessions.length === 0 ? <div className="space-y-3 p-4" aria-label="Loading conversations"><div className="h-16 animate-pulse bg-white/[.035]" /><div className="h-16 animate-pulse bg-white/[.035]" /><p className="text-center text-[11px] text-white/40">Loading inbox...</p></div> : visibleSessions.length ? visibleSessions.map(session => {
+              const preview = session.lastMessage || session.messages[session.messages.length - 1]?.text || 'Conversation started';
+              const isSelected = session.chatId === selectedChatId;
+              const statusStyle = session.status === 'waiting' ? 'bg-amber-200' : session.status === 'active' ? 'bg-emerald-300' : 'bg-white/35';
+              return <button key={session.chatId} type="button" onClick={() => joinChat(session.chatId)} aria-current={isSelected ? 'true' : undefined} className={'group w-full border-b border-white/[.06] px-4 py-3.5 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-200/70 sm:px-5 ' + (isSelected ? 'bg-sky-200/[.07]' : 'hover:bg-white/[.035]')}>
+                <span className="flex items-start gap-3">
+                  <span className={'mt-0.5 grid h-9 w-9 shrink-0 place-items-center border text-xs font-semibold ' + (isSelected ? 'border-sky-200/25 bg-sky-200/10 text-sky-100' : 'border-white/10 bg-white/[.035] text-white/70')}>{session.contact.name?.trim().charAt(0).toUpperCase() || <CircleUserRound className="h-4 w-4" />}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-center justify-between gap-2"><span className="flex min-w-0 items-center gap-2"><span className="truncate text-xs font-semibold text-white/90">{session.contact.name || 'Guest visitor'}</span>{session.hasUnread && queueView === 'inbox' && <span className="shrink-0 bg-sky-200 px-1.5 py-0.5 text-[9px] font-semibold text-slate-950">New reply</span>}</span><time className="shrink-0 text-[10px] text-white/38" dateTime={session.timestamp.toISOString()}>{session.status === 'waiting' ? formatWaitTime(session.timestamp) : formatListTime(session.timestamp)}</time></span>
+                    <span className="mt-1 block truncate text-[11px] text-white/48">{preview}</span>
+                    <span className="mt-2 flex items-center gap-2 text-[10px] text-white/42"><span className={'h-1.5 w-1.5 rounded-full ' + statusStyle} />{session.status === 'closed' ? 'Resolved' : session.status === 'inactive' ? 'Inactive' : session.status === 'waiting' ? 'Waiting' : 'Active'}<span className="text-white/20">/</span><span className="truncate capitalize">{session.type} / {session.contact.authenticated ? 'Client' : 'Guest'}</span>{session.assignedAdminName && <><span className="text-white/20">/</span><span className="truncate text-sky-100/70">{session.assignedAdminName}</span></>}{session.status === 'waiting' && <AlertCircle className="h-3.5 w-3.5 shrink-0 text-amber-200" />}</span>
+                  </span>
+                </span>
+              </button>;
+            }) : queueReady ? <div className="flex min-h-56 flex-col items-center justify-center px-6 py-10 text-center"><span className="mb-3 grid h-11 w-11 place-items-center border border-white/[.09] bg-white/[.025] text-white/40"><MessageSquare className="h-5 w-5" /></span><p className="text-xs font-medium text-white/75">{visibleSessions.length === 0 && (searchTerm || statusFilter !== 'all') ? 'No matching conversations' : queueView === 'inbox' ? 'Your inbox is clear' : 'No chat history yet'}</p><p className="mt-1.5 max-w-[220px] text-[11px] leading-5 text-white/42">{visibleSessions.length === 0 && (searchTerm || statusFilter !== 'all') ? 'Try another search or status filter.' : queueView === 'inbox' ? 'New client requests will appear here.' : 'Resolved and inactive conversations will appear here.'}</p>{(searchTerm || statusFilter !== 'all') && <button type="button" onClick={() => { setSearchTerm(''); setStatusFilter('all'); }} className="mt-3 text-[11px] font-medium text-sky-200 hover:text-white">Clear filters</button>}</div> : null}
+          </div>
+        </aside>
+
+        <section aria-label={activeChat ? 'Conversation with ' + (activeChat.contact.name || 'guest visitor') : 'Conversation'} className={(selectedChatId ? 'flex' : 'hidden') + ' min-h-0 min-w-0 flex-col bg-[#090d13] lg:flex'}>
+          {activeChat ? <>
+            <header className="flex shrink-0 items-center justify-between gap-2 border-b border-white/[.08] bg-[#0b1017] px-3 py-3 sm:px-5 sm:py-3.5">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <button type="button" onClick={() => { setSelectedChatId(null); setDetailsOpen(false); }} aria-label="Back to inbox" className="grid h-9 w-9 shrink-0 place-items-center text-white/65 transition hover:bg-white/[.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-200/70 lg:hidden"><ArrowLeft className="h-4 w-4" /></button>
+                <span className="grid h-9 w-9 shrink-0 place-items-center border border-white/10 bg-white/[.035] text-white/65">{activeChat.contact.authenticated ? <ShieldCheck className="h-4 w-4 text-sky-200" /> : <CircleUserRound className="h-4 w-4" />}</span>
+                <span className="min-w-0"><span className="block truncate text-xs font-semibold text-white sm:text-sm">{activeChat.contact.name || 'Guest visitor'}</span><span className="mt-0.5 block truncate text-[10px] text-white/45">{activeChat.contact.authenticated ? 'Signed-in client' : 'Guest visitor'} <span className="px-1 text-white/20">/</span><span className="capitalize">{activeChat.type} support</span></span></span>
+              </div>
+              <div className="flex shrink-0 items-center gap-1 sm:gap-2">
+                <button type="button" onClick={() => setDetailsOpen(true)} aria-label="View client details" title="Client details" className="grid h-9 w-9 place-items-center text-white/60 transition hover:bg-white/[.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-200/70 xl:hidden"><Info className="h-4 w-4" /></button>
+                {!['closed', 'inactive'].includes(activeChat.status) && <label className="sr-only" htmlFor="support-chat-assignee">Assign conversation</label>}
+                {!['closed', 'inactive'].includes(activeChat.status) && <select id="support-chat-assignee" aria-label="Assign conversation" value={activeChat.assignedAdminId || ''} onChange={event => assignChat(event.target.value)} className="min-h-9 max-w-[118px] border border-white/10 bg-[#0b1017] px-2 text-[10px] text-white/75 outline-none focus-visible:ring-2 focus-visible:ring-sky-200/70 sm:max-w-[150px] sm:text-xs"><option value="" className="bg-[#0b1017]">Unassigned</option>{supportAgents.map(agent => <option key={agent.id} value={agent.id} className="bg-[#0b1017]">{agent.name}</option>)}</select>}
+                {!['closed', 'inactive'].includes(activeChat.status) && <button type="button" onClick={() => { setResolvePanelOpen(value => !value); setResolutionNote(''); }} aria-expanded={resolvePanelOpen} className="inline-flex min-h-9 items-center gap-1.5 border border-emerald-300/20 px-2.5 text-[10px] font-semibold text-emerald-100 transition hover:bg-emerald-300/[.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-200/60 sm:px-3 sm:text-xs"><CheckCircle2 className="h-3.5 w-3.5" /><span>Resolve</span></button>}
+              </div>
+            </header>
+
+            {resolvePanelOpen && <div className="shrink-0 border-b border-emerald-200/15 bg-emerald-200/[.045] px-4 py-4 sm:px-5">
+              <div className="flex items-start gap-3"><CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-200" /><div className="min-w-0 flex-1"><h2 className="text-xs font-semibold text-white">Resolve this conversation?</h2><p className="mt-1 text-[11px] leading-5 text-white/48">It will move to History. You can add a final note that the client will receive before the conversation closes.</p>
+                <label className="mt-3 block"><span className="sr-only">Optional closing note to client</span><textarea value={resolutionNote} onChange={event => setResolutionNote(event.target.value)} maxLength={4000} rows={2} placeholder="Optional closing note to the client" className="w-full resize-y border border-white/[.1] bg-black/20 px-3 py-2.5 text-xs leading-5 text-white outline-none placeholder:text-white/35 focus:border-emerald-200/35" /></label>
+                <div className="mt-3 flex flex-wrap items-center justify-end gap-2"><button type="button" onClick={() => { setResolvePanelOpen(false); setResolutionNote(''); }} disabled={resolving} className="min-h-9 px-3 text-[11px] font-medium text-white/55 hover:text-white disabled:opacity-40">Keep open</button><button type="button" onClick={resolveChat} disabled={resolving || !connected} className="inline-flex min-h-9 items-center gap-1.5 bg-emerald-200 px-3 text-[11px] font-semibold text-slate-950 transition hover:bg-emerald-100 disabled:opacity-50"><CheckCircle2 className="h-3.5 w-3.5" />{resolving ? 'Resolving…' : 'Resolve conversation'}</button></div>
+              </div></div>
+            </div>}
+
+            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-3 py-4 sm:px-5 sm:py-5 lg:px-7">
+              {activeChat.messages.length === 0 ? <div className="flex flex-1 items-center justify-center text-center"><div><span className="mx-auto mb-3 grid h-11 w-11 place-items-center border border-white/[.09] text-white/35"><MessageSquare className="h-5 w-5" /></span><p className="text-xs font-medium text-white/65">No messages yet</p><p className="mt-1 text-[11px] text-white/40">Messages will appear here as the conversation continues.</p></div></div> : <div className="my-auto space-y-5">
+                {activeChat.messages.map(msg => <div key={msg.id} className={'flex ' + (msg.sender === 'agent' ? 'justify-end' : 'justify-start')}>
+                  <div className={'flex max-w-[92%] items-end gap-2 sm:max-w-[82%] ' + (msg.sender === 'agent' ? 'flex-row-reverse' : '')}>
+                    <span className={'grid h-7 w-7 shrink-0 place-items-center border ' + (msg.sender === 'agent' ? 'border-sky-200/20 bg-sky-200/[.08] text-sky-100' : 'border-white/[.08] bg-white/[.035] text-white/55')}>{msg.sender === 'agent' ? <User className="h-3.5 w-3.5" /> : msg.sender === 'bot' ? <Image src="/brand/icon-512.png" alt="" width={20} height={20} className="h-5 w-5 object-contain" /> : <CircleUserRound className="h-3.5 w-3.5" />}</span>
+                    <div className={'min-w-0 ' + (msg.sender === 'agent' ? 'text-right' : '')}>
+                      <div className={'inline-block max-w-full border px-3.5 py-2.5 text-left text-xs leading-5 sm:px-4 ' + (msg.sender === 'agent' ? 'border-sky-200/15 bg-sky-200/[.09] text-white' : 'border-white/[.08] bg-white/[.035] text-white/80')}>
+                        {msg.sender !== 'user' && <p className={'mb-1.5 text-[10px] font-semibold ' + (msg.sender === 'agent' ? 'text-sky-100' : 'text-white/65')}>{msg.sender === 'agent' ? 'Sitemendr Support' : 'Sitemendr Live Support'}</p>}
+                        {msg.text && <p className="whitespace-pre-wrap break-words">{msg.text}</p>}
+                        {!!msg.attachments?.length && <div className="mt-2 space-y-1.5">{msg.attachments.map(file => <a key={file.id} href={attachmentHref(file.url)} target="_blank" rel="noreferrer" className="flex max-w-full items-center gap-2 border border-white/10 bg-black/20 px-2.5 py-2 text-[11px] text-sky-100 underline underline-offset-2 hover:text-white"><Paperclip className="h-3.5 w-3.5 shrink-0" /><span className="truncate">{file.name}</span><span className="shrink-0 text-white/45">{Math.max(1, Math.round(file.size / 1024))} KB</span></a>)}</div>}
+                      </div>
+                      <time className="mt-1 block text-[10px] text-white/38" dateTime={msg.timestamp.toISOString()}>{formatMessageTime(msg.timestamp)}</time>
+                    </div>
+                  </div>
+                </div>)}
+              </div>}
+              {clientIsTyping && <div role="status" aria-live="polite" className="mt-4 flex shrink-0 items-center gap-2 text-[11px] text-white/50"><span className="inline-flex items-center gap-1"><i className="h-1 w-1 animate-bounce rounded-full bg-sky-200 [animation-delay:-.25s]" /><i className="h-1 w-1 animate-bounce rounded-full bg-sky-200 [animation-delay:-.12s]" /><i className="h-1 w-1 animate-bounce rounded-full bg-sky-200" /></span>Client is typing</div>}
+              <div ref={messagesEndRef} />
+            </div>
+
+            {['closed', 'inactive'].includes(activeChat.status) ? <div className="shrink-0 border-t border-white/[.08] bg-[#0b1017] px-4 py-4 text-center text-[11px] text-white/50">This conversation is {activeChat.status === 'closed' ? 'resolved' : 'inactive'}. Its history is read-only.</div> : <form onSubmit={handleSendMessage} className="shrink-0 border-t border-white/[.08] bg-[#0b1017] p-3 sm:p-4">
+              <div className="flex items-end gap-2">
+                <textarea rows={1} value={message} onChange={event => handleAdminMessageChange(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); if (message.trim() && !sending) handleSendMessage(event as unknown as React.FormEvent); } }} placeholder="Write a reply..." aria-label="Write a reply" className="max-h-28 min-h-11 flex-1 resize-y border border-white/[.1] bg-white/[.025] px-3 py-3 text-xs leading-5 text-white outline-none transition placeholder:text-white/35 focus:border-sky-200/35 focus:ring-2 focus:ring-sky-200/10 sm:px-4" />
+                <button type="submit" disabled={!message.trim() || sending || !connected} className="inline-flex h-11 shrink-0 items-center justify-center gap-2 bg-sky-200 px-3 text-xs font-semibold text-slate-950 transition hover:bg-sky-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-100 disabled:cursor-not-allowed disabled:bg-white/10 disabled:text-white/35 sm:px-4"><Send className="h-4 w-4" /><span className="hidden sm:inline">Send</span></button>
+              </div>
+              <p className="mt-2 text-[10px] text-white/35">Enter to send <span className="px-1 text-white/20">/</span> Shift + Enter for a new line</p>
+            </form>}
+          </> : <div className="hidden flex-1 flex-col items-center justify-center px-6 text-center lg:flex"><span className="mb-4 grid h-12 w-12 place-items-center border border-white/[.09] bg-white/[.025] text-white/45"><MessageSquare className="h-5 w-5" /></span><h2 className="text-sm font-semibold text-white/80">Select a conversation</h2><p className="mt-1.5 max-w-xs text-xs leading-5 text-white/45">Choose an item from the inbox to read the conversation and reply.</p></div>}
+        </section>
+
+        <aside aria-label="Client details" className="hidden min-h-0 min-w-0 flex-col border-l border-white/[.08] bg-[#0b1017] xl:flex">
+          {activeChat ? <ClientContextPanel chat={activeChat} formatDate={formatMessageTime} /> : <div className="flex flex-1 items-center justify-center px-5 text-center text-[11px] leading-5 text-white/38">Client details appear here when you open a conversation.</div>}
+        </aside>
+
+        {detailsOpen && activeChat && <div className="absolute inset-0 z-30 flex justify-end bg-black/55 lg:inset-y-0 lg:left-auto lg:w-[min(350px,calc(100%-2rem))] xl:hidden"><button type="button" aria-label="Close client details" onClick={() => setDetailsOpen(false)} className="absolute inset-0 cursor-default" /><aside className="relative z-10 flex h-full w-full max-w-sm flex-col border-l border-white/10 bg-[#0b1017] shadow-2xl"><div className="flex h-14 shrink-0 items-center justify-between border-b border-white/[.08] px-4"><h2 className="text-sm font-semibold">Client details</h2><button type="button" onClick={() => setDetailsOpen(false)} aria-label="Close client details" className="grid h-9 w-9 place-items-center text-white/55 hover:bg-white/[.06] hover:text-white"><X className="h-4 w-4" /></button></div><ClientContextPanel chat={activeChat} formatDate={formatMessageTime} /></aside></div>}
+      </div>
+      </>}
+    </section>
   );
 };
+
+const ClientContextPanel: React.FC<{ chat: ChatSession; formatDate: (date: Date) => string }> = ({ chat, formatDate }) => (
+  <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-5 sm:px-5">
+    <div className="border-b border-white/[.08] pb-5">
+      <span className="grid h-11 w-11 place-items-center border border-sky-200/15 bg-sky-200/[.06] text-sky-100">{chat.contact.authenticated ? <ShieldCheck className="h-5 w-5" /> : <CircleUserRound className="h-5 w-5" />}</span>
+      <h2 className="mt-3 break-words text-sm font-semibold text-white">{chat.contact.name || 'Guest visitor'}</h2>
+      <p className="mt-1 text-[11px] text-white/45">{chat.contact.authenticated ? 'Signed-in client' : 'Guest visitor'}</p>
+    </div>
+    <div className="space-y-4 border-b border-white/[.08] py-5">
+      <p className="text-[10px] font-semibold uppercase tracking-[.12em] text-white/38">Contact</p>
+      {chat.contact.email ? <a href={'mailto:' + chat.contact.email} className="flex min-w-0 items-start gap-2.5 text-xs text-white/75 transition hover:text-sky-100"><Mail className="mt-0.5 h-4 w-4 shrink-0 text-white/38" /><span className="break-all">{chat.contact.email}</span></a> : <p className="flex items-center gap-2.5 text-xs text-white/38"><Mail className="h-4 w-4" />No email provided</p>}
+      {chat.contact.phone ? <a href={'tel:' + chat.contact.phone} className="flex items-center gap-2.5 text-xs text-white/75 transition hover:text-sky-100"><Phone className="h-4 w-4 shrink-0 text-white/38" /><span>{chat.contact.phone}</span></a> : <p className="flex items-center gap-2.5 text-xs text-white/38"><Phone className="h-4 w-4" />No phone provided</p>}
+    </div>
+    {chat.contact.authenticated && <div className="space-y-3 border-b border-white/[.08] py-5">
+      <div className="flex items-center justify-between gap-2"><p className="text-[10px] font-semibold uppercase tracking-[.12em] text-white/38">Client sites</p><span className="text-[10px] text-white/35">{chat.contact.sites?.length || 0}</span></div>
+      {chat.contact.sites?.length ? <div className="space-y-2">{chat.contact.sites.map(site => <a key={site.id} href={'/admin/subscriptions/' + encodeURIComponent(site.id)} className="block border border-white/[.08] bg-white/[.02] px-3 py-2.5 transition hover:border-sky-200/20 hover:bg-sky-200/[.035]"><span className="flex items-center gap-2"><Globe2 className="h-3.5 w-3.5 shrink-0 text-sky-100/65" /><span className="min-w-0 flex-1 truncate text-[11px] font-medium text-white/80">{site.name}</span><span className="shrink-0 text-[9px] capitalize text-white/42">{site.status}</span></span>{site.domain && <span className="mt-1 block truncate pl-5.5 text-[10px] text-white/38">{site.domain}</span>}</a>)}</div> : <p className="text-[11px] text-white/38">No sites are linked to this client account.</p>}
+    </div>}
+    <div className="space-y-4 py-5">
+      <p className="text-[10px] font-semibold uppercase tracking-[.12em] text-white/38">Conversation</p>
+      <div className="flex items-start gap-2.5"><MessageSquare className="mt-0.5 h-4 w-4 shrink-0 text-white/38" /><div><p className="text-[10px] text-white/40">Request type</p><p className="mt-1 text-xs capitalize text-white/75">{chat.type} support</p></div></div>
+      <div className="flex items-start gap-2.5"><CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-white/38" /><div><p className="text-[10px] text-white/40">Status</p><p className="mt-1 text-xs capitalize text-white/75">{chat.status === 'closed' ? 'Resolved' : chat.status}</p></div></div>
+      <div className="flex items-start gap-2.5"><Clock3 className="mt-0.5 h-4 w-4 shrink-0 text-white/38" /><div><p className="text-[10px] text-white/40">Last activity</p><p className="mt-1 text-xs leading-5 text-white/75">{formatDate(chat.timestamp)}</p></div></div>
+    </div>
+  </div>
+);
 
 export default LiveSupportManager;

@@ -177,17 +177,6 @@ export function useAdminDashboard(initialTab?: string) {
 
     socketRef.current.on('new_client_message', () => {
       if (activeTabRef.current === 'dashboard') fetchData();
-      if (activeTabRef.current === 'messages') window.dispatchEvent(new Event('sitemendr:client-message'));
-    });
-    socketRef.current.on('new_support_ticket', () => {
-      if (activeTabRef.current === 'dashboard') fetchData();
-      if (activeTabRef.current === 'tickets') window.dispatchEvent(new Event('sitemendr:support-ticket-update'));
-    });
-    socketRef.current.on('new_support_message_from_user', () => {
-      if (activeTabRef.current === 'tickets') window.dispatchEvent(new Event('sitemendr:support-ticket-update'));
-    });
-    socketRef.current.on('support_ticket_updated', () => {
-      if (activeTabRef.current === 'tickets') window.dispatchEvent(new Event('sitemendr:support-ticket-update'));
     });
     socketRef.current.on('project_request_updated', (data: { request?: ProjectRequest }) => {
       if (!data?.request) return;
@@ -277,8 +266,13 @@ export function useAdminDashboard(initialTab?: string) {
   };
 
   const handleToggleUserBan = async (id: string, currentBanned: boolean) => {
-    try { await apiClient.toggleUserBan(id, !currentBanned); fetchData(); }
-    catch (error) { console.error('Failed to toggle user ban:', error); }
+    try {
+      const response = await apiClient.toggleUserBan(id, !currentBanned) as { success?: boolean; message?: string };
+      if (!response.success) return { success: false, message: response.message || 'Could not update client access.' };
+      await fetchData();
+      return { success: true };
+    }
+    catch (error) { return { success: false, message: error instanceof Error ? error.message : 'Could not update client access.' }; }
   };
 
   const handleUpdateUserRole = async (id: string, role: string) => {
@@ -287,8 +281,14 @@ export function useAdminDashboard(initialTab?: string) {
   };
 
   const handleDeleteUser = async (id: string) => {
-    try { await apiClient.deleteUser(id); fetchData(); }
-    catch (error) { console.error('Failed to delete user:', error); }
+    try {
+      const response = await apiClient.deleteUser(id) as { success?: boolean; message?: string };
+      if (!response.success) return { success: false, message: response.message || 'The client account was not deleted.' };
+      setUsers(current => current.filter(user => user.id !== id));
+      await fetchData();
+      return { success: true };
+    }
+    catch (error) { return { success: false, message: error instanceof Error ? error.message : 'The client account was not deleted.' }; }
   };
 
   const handleUploadMedia = async (file: File) => {

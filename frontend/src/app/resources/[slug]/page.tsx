@@ -8,7 +8,7 @@ const resourceGuides: Record<string, { title: string; summary: string; sections:
     summary: 'A simple guide to finding project updates, contacting the team, and managing a finished site.',
     sections: [
       { title: 'Follow a project', body: 'Open Projects to see each build request, its current stage, payment steps, and conversations. Replies stay attached to the project they concern.' },
-      { title: 'Ask the team', body: 'Use Messages for a general conversation. Open a Ticket when you need help with a specific issue and want to follow its status.' },
+      { title: 'Ask the team', body: 'Use Live Chat for a general question. Project conversations stay in Build, and site fixes go through Repair.' },
       { title: 'Manage a finished site', body: 'After handoff and payment closeout, open My Sites to manage the services that are ready for that site.' },
     ],
   },
@@ -18,7 +18,7 @@ const resourceGuides: Record<string, { title: string; summary: string; sections:
     sections: [
       { title: 'Choose the right site', body: 'Performance checks belong to a specific site. Select the site you want to review before requesting a scan.' },
       { title: 'Read the results', body: 'A scan is a point-in-time measurement. Network conditions, page content, and third-party services can affect results, so compare repeated checks before drawing conclusions.' },
-      { title: 'Request help', body: 'If an issue needs hands-on work, open a support ticket and include the site, page, and result you want us to review.' },
+      { title: 'Request help', body: 'If a site issue needs hands-on work, open Repair and include the affected site, page, and result you want us to review.' },
     ],
   },
   domains: {
@@ -62,8 +62,8 @@ const resourceGuides: Record<string, { title: string; summary: string; sections:
     summary: 'A few practical steps help protect your Sitemendr account and the services connected to it.',
     sections: [
       { title: 'Protect account access', body: 'Use a unique password, sign out on shared devices, and contact Sitemendr if you see activity you do not recognize.' },
-      { title: 'Share access carefully', body: 'Do not send passwords, payment card details, or registrar credentials in messages or support tickets.' },
-      { title: 'Report a concern', body: 'Open a support ticket and describe the affected site or account. Include relevant times and screenshots, but remove secrets first.' },
+      { title: 'Share access carefully', body: 'Do not send passwords, payment card details, or registrar credentials in Live Chat.' },
+      { title: 'Report a concern', body: 'For site problems, open Repair and describe the affected site. Include relevant times and screenshots, but remove secrets first.' },
     ],
   },
 };
@@ -95,7 +95,7 @@ export default async function ResourceGuidePage({ params }: { params: Promise<{ 
           ))}
         </div>
         <div className="mt-7 flex flex-col gap-4 border border-white/10 bg-white/[.025] p-5 sm:flex-row sm:items-center sm:justify-between">
-          <div><p className="text-sm font-semibold">Need help with this?</p><p className="mt-1 text-xs text-white/45">Send a message or open a support ticket in your workspace.</p></div>
+          <div><p className="text-sm font-semibold">Need help with this?</p><p className="mt-1 text-xs text-white/45">Open Live Chat for a general question or Repair for a site issue.</p></div>
           <Link href="/dashboard/support" className="inline-flex min-h-10 shrink-0 items-center justify-center gap-2 bg-sky-300 px-4 text-xs font-semibold text-slate-950">Open dashboard <ArrowRight className="h-4 w-4" /></Link>
         </div>
         <p className="mt-6 inline-flex items-center gap-2 text-[11px] text-white/35"><LifeBuoy className="h-3.5 w-3.5" /> Your support conversations stay tied to your Sitemendr account.</p>

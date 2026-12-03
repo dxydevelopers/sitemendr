@@ -14,6 +14,10 @@ export const normalizeDashboardTab = (tab?: string | null) => {
     // Keep old project URLs usable after the build journey moves into My Sites.
     projects: 'mysites',
     'projects-hub': 'mysites',
+    // Older notification links used the retired account chat tab.
+    messages: 'notifications',
+    // Old ticket links land on Help; clients can start a chat from the bubble.
+    tickets: 'support',
   };
 
   return tab ? groupOnlyTabs[tab] || tab : 'dashboard';

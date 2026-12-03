@@ -1,14 +1,78 @@
 const { Server } = require('socket.io');
 const jwt = require('jsonwebtoken');
+const { createHash, randomBytes } = require('crypto');
 const logger = require('../config/logger');
 const { prisma, isDbConnected } = require('../config/db');
+const { Prisma } = require('@prisma/client');
 const { withTimeout } = require('../utils/promise');
+const { sendEmail } = require('../config/email');
 
 const SUPPORT_CHAT_TOKEN_SCOPE = 'sitemendr_support_chat';
 const SUPPORT_CHAT_TYPES = new Set(['general', 'technical', 'billing', 'sales']);
 const normalizeOrigin = value => typeof value === 'string' ? value.replace(/\/$/, '') : value;
+const serializeAttachment = attachment => ({
+  id: attachment.id,
+  name: attachment.originalName,
+  mimeType: attachment.mimeType,
+  size: attachment.size,
+  url: `/api/support/live-chat/attachments/${encodeURIComponent(attachment.id)}?token=${encodeURIComponent(jwt.sign({ scope: 'sitemendr_support_attachment', attachmentId: attachment.id }, process.env.JWT_SECRET, { expiresIn: '15m' }))}`
+});
 
 let io;
+const typingTimers = new Map();
+
+const publishTyping = (chatId, sender, isTyping) => {
+  const key = `${chatId}:${sender}`;
+  const existing = typingTimers.get(key);
+  if (existing) clearTimeout(existing);
+  typingTimers.delete(key);
+  if (io) io.to(chatId).emit('typing_status', { chatId, sender, isTyping });
+  if (isTyping) {
+    const timeout = setTimeout(() => {
+      typingTimers.delete(key);
+      if (io) io.to(chatId).emit('typing_status', { chatId, sender, isTyping: false });
+    }, 4000);
+    timeout.unref?.();
+    typingTimers.set(key, timeout);
+  }
+};
+
+const getSupportAvailability = async () => {
+  if (!io) return { status: 'offline', available: false, connected: false };
+  const connectedAdmins = await io.in('admin_room').fetchSockets();
+  const setting = await prisma.setting.findUnique({ where: { key: 'support_availability' }, select: { value: true } }).catch(() => null);
+  const status = ['online', 'away', 'offline'].includes(setting?.value) ? setting.value : 'online';
+  return { status, connected: connectedAdmins.length > 0, available: status === 'online' && connectedAdmins.length > 0 };
+};
+
+const broadcastSupportAvailability = async () => {
+  if (!io) return;
+  try {
+    io.emit('support_availability', await getSupportAvailability());
+  } catch (error) {
+    logger.warn('Could not update live support availability', { error: error.message });
+  }
+};
+
+const expireInactiveChats = async () => {
+  if (!io || !isDbConnected()) return;
+  const cutoff = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+  try {
+    const sessions = await prisma.chatSession.findMany({
+      where: { status: { in: ['bot', 'waiting', 'active'] }, lastClientMessageAt: { lt: cutoff } },
+      select: { id: true, externalId: true }
+    });
+    for (const session of sessions) {
+      const changed = await prisma.chatSession.updateMany({
+        where: { id: session.id, status: { in: ['bot', 'waiting', 'active'] }, lastClientMessageAt: { lt: cutoff } },
+        data: { status: 'inactive' }
+      });
+      if (changed.count) io.to(session.externalId).emit('chat_inactive', { chatId: session.externalId });
+    }
+  } catch (error) {
+    logger.warn('Could not expire inactive support chats', { error: error.message });
+  }
+};
 
 const initSocket = server => {
   const allowedOrigins = [
@@ -58,6 +122,12 @@ const initSocket = server => {
       if (socket.data.userId) socket.join(`user_${socket.data.userId}`);
     });
 
+    socket.on('check_support_availability', async acknowledge => {
+      const respond = typeof acknowledge === 'function' ? acknowledge : () => {};
+      try { respond({ success: true, ...(await getSupportAvailability()) }); }
+      catch { respond({ success: false, available: false }); }
+    });
+
     socket.on('join_chat', async (data, acknowledge) => {
       const respond = typeof acknowledge === 'function' ? acknowledge : () => {};
       const chatId = typeof data === 'string' ? data : data?.chatId;
@@ -69,20 +139,33 @@ const initSocket = server => {
       try {
         const session = await withTimeout(prisma.chatSession.findUnique({
           where: { externalId: chatId },
-          select: { id: true, userId: true, status: true, type: true, messages: { orderBy: { timestamp: 'asc' }, take: 100 } }
+          select: { id: true, userId: true, status: true, type: true, messages: { orderBy: { timestamp: 'asc' }, take: 100, include: { attachments: true } } }
         }), 5000, 'Timeout fetching chat history');
         if (!session || (socket.data.userId && session.userId && session.userId !== socket.data.userId && !socket.data.isAdmin)) {
           return respond({ success: false, message: 'This support conversation is not available.' });
         }
         if (session.status === 'closed' && !socket.data.isAdmin) {
+          socket.join(chatId);
+          socket.emit('chat_history', session.messages.map(message => ({ ...message, attachments: (message.attachments || []).map(serializeAttachment) })));
           socket.emit('chat_closed', { chatId });
-          return respond({ success: false, message: 'This support conversation is closed.' });
+          return respond({ success: true, status: 'closed', type: session.type });
+        }
+        if (session.status === 'inactive' && !socket.data.isAdmin) {
+          socket.join(chatId);
+          socket.emit('chat_history', session.messages.map(message => ({ ...message, attachments: (message.attachments || []).map(serializeAttachment) })));
+          socket.emit('chat_inactive', { chatId });
+          return respond({ success: true, status: 'inactive', type: session.type });
+        }
+        if (socket.data.isAdmin) {
+          const readAt = new Date();
+          await prisma.chatSession.update({ where: { id: session.id }, data: { lastAdminReadAt: readAt } });
+          io.to('admin_room').emit('support_inbox_update', { chatId, hasUnread: false });
         }
         if (!socket.data.isAdmin && socket.data.userId && !session.userId) {
           await prisma.chatSession.update({ where: { id: session.id }, data: { userId: socket.data.userId } });
         }
         socket.join(chatId);
-        socket.emit('chat_history', session.messages);
+        socket.emit('chat_history', session.messages.map(message => ({ ...message, attachments: (message.attachments || []).map(serializeAttachment) })));
         respond({ success: true, status: session.status, type: session.type });
       } catch (error) {
         logger.error('SOCKET_CHAT_JOIN_ERROR:', { errorCode: 'SOCKET_CHAT_JOIN_ERROR', error: error.message, chatId });
@@ -94,10 +177,12 @@ const initSocket = server => {
       const respond = typeof acknowledge === 'function' ? acknowledge : () => {};
       const chatId = data?.chatId;
       const text = typeof data?.text === 'string' ? data.text.trim() : '';
+      const attachmentIds = Array.isArray(data?.attachmentIds) ? [...new Set(data.attachmentIds.filter(id => typeof id === 'string'))] : [];
       if (typeof chatId !== 'string' || !socket.rooms.has(chatId) || (!socket.data.isAdmin && socket.data.liveChatId !== chatId)) {
         return respond({ success: false, message: 'Join an authorized support conversation before sending.' });
       }
-      if (!text || text.length > 4000) return respond({ success: false, message: 'Write a message of up to 4,000 characters.' });
+      publishTyping(chatId, socket.data.isAdmin ? 'agent' : 'user', false);
+      if ((!text && !attachmentIds.length) || text.length > 4000 || attachmentIds.length > 5) return respond({ success: false, message: 'Write a message up to 4,000 characters and attach up to five files.' });
       if (!isDbConnected()) return respond({ success: false, message: 'Message not sent because support chat is unavailable.' });
 
       try {
@@ -108,10 +193,63 @@ const initSocket = server => {
         if (!socket.data.isAdmin && !['waiting', 'active'].includes(session.status)) {
           return respond({ success: false, message: 'Request a Sitemendr agent before sending a live message.' });
         }
+        let attachments = [];
+        if (attachmentIds.length) {
+          attachments = await prisma.chatAttachment.findMany({ where: { id: { in: attachmentIds }, sessionId: session.id, messageId: null } });
+          if (attachments.length !== attachmentIds.length) return respond({ success: false, message: 'One or more attachments are no longer available. Please attach them again.' });
+        }
         const saved = await withTimeout(prisma.chatMessage.create({
-          data: { sessionId: session.id, text, sender: socket.data.isAdmin ? 'agent' : 'user' }
+          data: { sessionId: session.id, text, sender: socket.data.isAdmin ? 'agent' : 'user', ...(attachments.length ? { attachments: { connect: attachments.map(attachment => ({ id: attachment.id })) } } : {}) },
+          include: { attachments: true }
         }), 3000, 'Timeout persisting support message');
-        const message = { id: saved.id, chatId, text: saved.text, sender: saved.sender, timestamp: saved.timestamp };
+        if (!socket.data.isAdmin) {
+          const agentsInConversation = await io.in(chatId).fetchSockets();
+          const agentViewing = agentsInConversation.some(agent => agent.data.isAdmin);
+          await prisma.chatSession.update({ where: { id: session.id }, data: { lastClientMessageAt: saved.timestamp, ...(agentViewing ? { lastAdminReadAt: saved.timestamp } : {}) } });
+          io.to('admin_room').emit('support_inbox_update', {
+            chatId,
+            hasUnread: !agentViewing,
+            lastMessage: saved.text || (saved.attachments?.length ? 'Sent an attachment' : ''),
+            timestamp: saved.timestamp
+          });
+        }
+        const message = { id: saved.id, chatId, text: saved.text, sender: saved.sender, timestamp: saved.timestamp, attachments: saved.attachments.map(attachment => ({
+          id: attachment.id, name: attachment.originalName, mimeType: attachment.mimeType, size: attachment.size,
+          url: `/api/support/live-chat/attachments/${encodeURIComponent(attachment.id)}?token=${encodeURIComponent(jwt.sign({ scope: 'sitemendr_support_attachment', attachmentId: attachment.id }, process.env.JWT_SECRET, { expiresIn: '15m' }))}`
+        })) };
+        if (socket.data.isAdmin && !session.userId && session.guestEmail) {
+          try {
+            const accessToken = randomBytes(32).toString('hex');
+            const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+            await prisma.guestChatAccessToken.create({
+              data: { sessionId: session.id, tokenHash: createHash('sha256').update(accessToken).digest('hex'), expiresAt }
+            });
+            const frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:3000').replace(/\/$/, '');
+            const returnUrl = `${frontendUrl}/#support-chat=${encodeURIComponent(`${chatId}:${accessToken}`)}`;
+            void sendEmail({
+              to: session.guestEmail,
+              subject: 'Sitemendr Support replied to your chat',
+              html: `<div style="font-family:Arial,sans-serif;color:#172033;max-width:560px;margin:auto;padding:28px"><h1 style="font-size:22px">A reply is waiting for you</h1><p>Sitemendr Support replied to your conversation. Use the private link below to return to the same chat and continue.</p><p style="margin:28px 0"><a href="${returnUrl}" style="background:#b9e8ff;color:#10202d;padding:13px 20px;border-radius:8px;text-decoration:none;font-weight:700">Open your conversation</a></p><p style="font-size:13px;color:#657184">This private link expires in 7 days. We don’t include your conversation text in this email.</p></div>`
+            }).catch(error => logger.warn('Could not email guest live chat reply link', { chatId, errorCode: error.code || 'GUEST_CHAT_EMAIL_ERROR' }));
+          } catch (accessError) {
+            logger.warn('Could not create guest live chat return link', { chatId, errorCode: accessError.code || 'GUEST_CHAT_ACCESS_ERROR' });
+          }
+        }
+        if (socket.data.isAdmin && session.userId) {
+          try {
+            const notification = await prisma.message.create({
+              data: {
+                userId: session.userId,
+                subject: 'Live chat reply',
+                content: 'Sitemendr Support replied to your live chat. Open the support chat to read and reply.',
+                sender: 'Sitemendr'
+              }
+            });
+            notifyUser(session.userId, 'new_system_message', { id: notification.id, subject: notification.subject });
+          } catch (notificationError) {
+            logger.warn('Could not create live chat reply notification', { chatId, errorCode: notificationError.code || 'LIVE_CHAT_NOTIFICATION_ERROR' });
+          }
+        }
         socket.to(chatId).emit('receive_message', message);
         respond({ success: true, data: message });
       } catch (error) {
@@ -120,9 +258,32 @@ const initSocket = server => {
       }
     });
 
+    socket.on('set_typing', data => {
+      const chatId = data?.chatId;
+      const isTyping = data?.isTyping === true;
+      if (typeof chatId !== 'string' || !socket.rooms.has(chatId) || (!socket.data.isAdmin && socket.data.liveChatId !== chatId)) return;
+      publishTyping(chatId, socket.data.isAdmin ? 'agent' : 'user', isTyping);
+    });
+
+    socket.on('set_support_availability', async (data, acknowledge) => {
+      const respond = typeof acknowledge === 'function' ? acknowledge : () => {};
+      const status = data?.status;
+      if (!socket.data.isAdmin) return respond({ success: false, message: 'Admin access is required.' });
+      if (!['online', 'away', 'offline'].includes(status)) return respond({ success: false, message: 'Choose Online, Away, or Offline.' });
+      try {
+        await prisma.setting.upsert({ where: { key: 'support_availability' }, create: { key: 'support_availability', value: status }, update: { value: status } });
+        const availability = await getSupportAvailability();
+        io.emit('support_availability', availability);
+        respond({ success: true, ...availability });
+      } catch (error) {
+        logger.error('SUPPORT_AVAILABILITY_UPDATE_ERROR:', { errorCode: 'SUPPORT_AVAILABILITY_UPDATE_ERROR', error: error.message });
+        respond({ success: false, message: 'Support availability could not be updated.' });
+      }
+    });
+
     socket.on('request_agent', async (data, acknowledge) => {
       const respond = typeof acknowledge === 'function' ? acknowledge : () => {};
-      const { chatId, type } = data || {};
+      const { chatId, type, guestContact } = data || {};
       if (socket.data.liveChatId !== chatId || !SUPPORT_CHAT_TYPES.has(type)) {
         return respond({ success: false, message: 'This support request is invalid.' });
       }
@@ -132,12 +293,105 @@ const initSocket = server => {
         if (!session || session.status === 'closed' || (socket.data.userId && session.userId && session.userId !== socket.data.userId)) {
           return respond({ success: false, message: 'This support conversation is not available.' });
         }
-        const updated = await prisma.chatSession.update({ where: { id: session.id }, data: { status: 'waiting', type } });
-        io.to('admin_room').emit('new_support_request', { chatId, type, timestamp: updated.updatedAt });
-        respond({ success: true });
+        let contactData = {};
+        if (socket.data.userId && !session.userId) contactData.userId = socket.data.userId;
+        if (!session.userId && !socket.data.userId) {
+          const name = typeof guestContact?.name === 'string' ? guestContact.name.trim() : '';
+          const email = typeof guestContact?.email === 'string' ? guestContact.email.trim().toLowerCase() : '';
+          const phone = typeof guestContact?.phone === 'string' ? guestContact.phone.trim() : '';
+          if (name.length < 2 || name.length > 120 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254 || phone.length < 6 || phone.length > 32) {
+            return respond({ success: false, message: 'Enter your name, a valid email address, and a phone number so the team can follow up.' });
+          }
+          contactData = { guestName: name, guestEmail: email, guestPhone: phone };
+        }
+        const updated = await prisma.chatSession.update({ where: { id: session.id }, data: { status: 'waiting', type, lastClientMessageAt: new Date(), ...contactData } });
+        const account = updated.userId
+          ? await prisma.user.findUnique({ where: { id: updated.userId }, select: { name: true, email: true, phone: true } })
+          : null;
+        io.to('admin_room').emit('new_support_request', {
+          chatId,
+          type,
+          timestamp: updated.updatedAt,
+          hasUnread: true,
+          contact: account
+            ? { name: account.name, email: account.email, phone: account.phone || '', authenticated: true }
+            : { name: updated.guestName || '', email: updated.guestEmail || '', phone: updated.guestPhone || '', authenticated: false }
+        });
+        respond({ success: true, ...(await getSupportAvailability()) });
       } catch (error) {
         logger.error('SOCKET_AGENT_REQUEST_ERROR:', { errorCode: 'SOCKET_AGENT_REQUEST_ERROR', error: error.message, chatId });
         respond({ success: false, message: 'Your request could not be sent. Please try again.' });
+      }
+    });
+
+    socket.on('reopen_chat', async (data, acknowledge) => {
+      const respond = typeof acknowledge === 'function' ? acknowledge : () => {};
+      const chatId = data?.chatId;
+      if (socket.data.liveChatId !== chatId || !isDbConnected()) {
+        return respond({ success: false, message: 'This support conversation is not available.' });
+      }
+      try {
+        const session = await prisma.chatSession.findUnique({
+          where: { externalId: chatId },
+          select: { id: true, userId: true, guestName: true, guestEmail: true, guestPhone: true, type: true, status: true, updatedAt: true }
+        });
+        if (!session || (socket.data.userId && session.userId && session.userId !== socket.data.userId)) {
+          return respond({ success: false, message: 'This support conversation is not available.' });
+        }
+        if (session.status !== 'closed') return respond({ success: false, message: 'This conversation is already open.' });
+        if (session.updatedAt.getTime() < Date.now() - 7 * 24 * 60 * 60 * 1000) {
+          return respond({ success: false, message: 'The seven-day reopen period has ended. Start a new chat and the team can refer to this history.' });
+        }
+        const updated = await prisma.chatSession.update({ where: { id: session.id }, data: { status: 'waiting', lastClientMessageAt: new Date() } });
+        socket.join(chatId);
+        const account = updated.userId
+          ? await prisma.user.findUnique({ where: { id: updated.userId }, select: { name: true, email: true, phone: true } })
+          : null;
+        io.to('admin_room').emit('new_support_request', {
+          chatId,
+          type: updated.type,
+          timestamp: updated.updatedAt,
+          hasUnread: true,
+          contact: account
+            ? { name: account.name, email: account.email, phone: account.phone || '', authenticated: true }
+            : { name: updated.guestName || '', email: updated.guestEmail || '', phone: updated.guestPhone || '', authenticated: false }
+        });
+        respond({ success: true, ...(await getSupportAvailability()) });
+      } catch (error) {
+        logger.error('SOCKET_CHAT_REOPEN_ERROR:', { errorCode: 'SOCKET_CHAT_REOPEN_ERROR', error: error.message, chatId });
+        respond({ success: false, message: 'Could not reopen this conversation. Please try again.' });
+      }
+    });
+
+    socket.on('end_chat', async (data, acknowledge) => {
+      const respond = typeof acknowledge === 'function' ? acknowledge : () => {};
+      const chatId = data?.chatId;
+      if (socket.data.isAdmin || typeof chatId !== 'string' || socket.data.liveChatId !== chatId || !isDbConnected()) {
+        return respond({ success: false, message: 'This support conversation is not available.' });
+      }
+      try {
+        const session = await prisma.chatSession.findUnique({
+          where: { externalId: chatId },
+          select: { id: true, userId: true, status: true }
+        });
+        if (!session || (socket.data.userId && session.userId && session.userId !== socket.data.userId)) {
+          return respond({ success: false, message: 'This support conversation is not available.' });
+        }
+        if (['closed', 'inactive'].includes(session.status)) {
+          return respond({ success: false, message: 'This conversation has already ended.' });
+        }
+        const closedAt = new Date();
+        const changed = await prisma.chatSession.updateMany({
+          where: { id: session.id, status: { in: ['bot', 'waiting', 'active'] } },
+          data: { status: 'closed', updatedAt: closedAt }
+        });
+        if (!changed.count) return respond({ success: false, message: 'This conversation has already ended.' });
+        io.to(chatId).emit('chat_closed', { chatId });
+        io.to('admin_room').emit('support_inbox_update', { chatId, hasUnread: false, timestamp: closedAt.toISOString() });
+        respond({ success: true });
+      } catch (error) {
+        logger.error('SOCKET_CHAT_END_ERROR:', { errorCode: 'SOCKET_CHAT_END_ERROR', error: error.message, chatId });
+        respond({ success: false, message: 'Could not end this conversation. Please try again.' });
       }
     });
 
@@ -152,19 +406,47 @@ const initSocket = server => {
         }
         socket.data.isAdmin = true;
         socket.join('admin_room');
+        void broadcastSupportAvailability();
         const selectSession = {
-          externalId: true, type: true, status: true, updatedAt: true,
+          externalId: true, userId: true, guestName: true, guestEmail: true, guestPhone: true,
+          type: true, status: true, updatedAt: true, lastClientMessageAt: true, lastAdminReadAt: true,
           messages: { take: 1, orderBy: { timestamp: 'desc' }, select: { text: true } }
         };
         const sessions = await withTimeout(Promise.all([
           prisma.chatSession.findMany({ where: { status: { in: ['waiting', 'active'] } }, orderBy: { updatedAt: 'desc' }, take: 50, select: selectSession }),
-          prisma.chatSession.findMany({ where: { status: 'closed' }, orderBy: { updatedAt: 'desc' }, take: 25, select: selectSession })
+          prisma.chatSession.findMany({ where: { status: { in: ['closed', 'inactive'] } }, orderBy: { updatedAt: 'desc' }, take: 25, select: selectSession })
         ]).then(([active, closed]) => [...active, ...closed]), 5000, 'Timeout fetching support sessions');
+        const supportAgents = await prisma.user.findMany({ where: { role: 'admin', banned: false }, orderBy: { name: 'asc' }, select: { id: true, name: true } });
+        socket.emit('support_agents', supportAgents);
+        const assignments = sessions.length ? await prisma.$queryRaw`SELECT "externalId", "assignedAdminId", "assignedAdminName" FROM "ChatSession" WHERE "externalId" IN (${Prisma.join(sessions.map(session => session.externalId))})` : [];
+        const assignmentsByChat = new Map(assignments.map(assignment => [assignment.externalId, assignment]));
+        const userIds = [...new Set(sessions.map(session => session.userId).filter(Boolean))];
+        const users = userIds.length
+          ? await prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, name: true, email: true, phone: true } })
+          : [];
+        const usersById = new Map(users.map(account => [account.id, account]));
+        const subscriptions = userIds.length ? await prisma.subscription.findMany({
+          where: { userId: { in: userIds } },
+          orderBy: { updatedAt: 'desc' },
+          select: { id: true, userId: true, siteName: true, customName: true, domain: true, status: true }
+        }) : [];
+        const sitesByUser = new Map();
+        for (const site of subscriptions) {
+          const clientSites = sitesByUser.get(site.userId) || [];
+          if (clientSites.length < 8) clientSites.push({ id: site.id, name: site.customName || site.siteName || site.domain || 'Website', domain: site.domain, status: site.status });
+          sitesByUser.set(site.userId, clientSites);
+        }
         socket.emit('active_sessions', sessions.map(session => ({
           chatId: session.externalId,
           type: session.type,
           status: session.status,
           timestamp: session.updatedAt,
+          hasUnread: Boolean(session.lastClientMessageAt && (!session.lastAdminReadAt || session.lastClientMessageAt > session.lastAdminReadAt)),
+          assignedAdminId: assignmentsByChat.get(session.externalId)?.assignedAdminId || null,
+          assignedAdminName: assignmentsByChat.get(session.externalId)?.assignedAdminName || null,
+          contact: session.userId && usersById.has(session.userId)
+            ? { name: usersById.get(session.userId).name, email: usersById.get(session.userId).email, phone: usersById.get(session.userId).phone || '', authenticated: true, sites: sitesByUser.get(session.userId) || [] }
+            : { name: session.guestName || '', email: session.guestEmail || '', phone: session.guestPhone || '', authenticated: false, sites: [] },
           lastMessage: session.messages[0]?.text
         })));
         respond({ success: true });
@@ -183,14 +465,44 @@ const initSocket = server => {
       try {
         const session = await prisma.chatSession.findUnique({ where: { externalId: chatId }, select: { id: true, type: true, status: true } });
         if (!session) return respond({ success: false, message: 'Support conversation not found.' });
-        if (session.status === 'closed') return respond({ success: false, message: 'This conversation is already closed.' });
-        await prisma.chatSession.update({ where: { id: session.id }, data: { status: 'active' } });
+        if (session.status === 'closed' || session.status === 'inactive') return respond({ success: false, message: 'This conversation is no longer active.' });
         socket.join(chatId);
-        io.to(chatId).emit('agent_joined', { agentName: 'Sitemendr support', type: session.type });
+        if (session.status === 'active') return respond({ success: true, alreadyActive: true });
+        if (session.status !== 'waiting') return respond({ success: false, message: 'The client has not requested a live agent in this conversation.' });
+        const transitioned = await prisma.chatSession.updateMany({ where: { id: session.id, status: 'waiting' }, data: { status: 'active' } });
+        if (!transitioned.count) {
+          const current = await prisma.chatSession.findUnique({ where: { id: session.id }, select: { status: true } });
+          if (current?.status === 'active') return respond({ success: true, alreadyActive: true });
+          return respond({ success: false, message: 'This conversation is no longer waiting for an agent.' });
+        }
+        io.to(chatId).emit('agent_joined', { agentName: 'Sitemendr Support', type: session.type });
         respond({ success: true });
       } catch (error) {
         logger.error('SOCKET_AGENT_JOIN_ERROR:', { errorCode: 'SOCKET_AGENT_JOIN_ERROR', error: error.message, chatId });
         respond({ success: false, message: 'Could not join this conversation.' });
+      }
+    });
+
+    socket.on('assign_chat', async (data, acknowledge) => {
+      const respond = typeof acknowledge === 'function' ? acknowledge : () => {};
+      const chatId = data?.chatId;
+      const adminId = typeof data?.adminId === 'string' && data.adminId ? data.adminId : null;
+      if (!socket.data.isAdmin || typeof chatId !== 'string' || !isDbConnected()) return respond({ success: false, message: 'Admin access is required.' });
+      try {
+        const [session] = await prisma.$queryRaw`SELECT "id", "status" FROM "ChatSession" WHERE "externalId" = ${chatId} LIMIT 1`;
+        if (!session || ['closed', 'inactive'].includes(session.status)) return respond({ success: false, message: 'Only open conversations can be assigned.' });
+        let assignee = null;
+        if (adminId) {
+          assignee = await prisma.user.findFirst({ where: { id: adminId, role: 'admin', banned: false }, select: { id: true, name: true } });
+          if (!assignee) return respond({ success: false, message: 'That admin is no longer available.' });
+        }
+        await prisma.$executeRaw`UPDATE "ChatSession" SET "assignedAdminId" = ${assignee?.id || null}, "assignedAdminName" = ${assignee?.name || null} WHERE "id" = ${session.id}`;
+        const assignment = { chatId, adminId: assignee?.id || null, adminName: assignee?.name || null };
+        io.to('admin_room').emit('support_assignment_update', assignment);
+        respond({ success: true, ...assignment });
+      } catch (error) {
+        logger.error('SUPPORT_CHAT_ASSIGN_ERROR:', { errorCode: 'SUPPORT_CHAT_ASSIGN_ERROR', error: error.message, chatId });
+        respond({ success: false, message: 'Conversation assignment could not be updated.' });
       }
     });
 
@@ -201,10 +513,21 @@ const initSocket = server => {
         return respond({ success: false, message: 'Admin access is required.' });
       }
       try {
-        const session = await prisma.chatSession.findUnique({ where: { externalId: chatId }, select: { id: true } });
+        const session = await prisma.chatSession.findUnique({ where: { externalId: chatId }, select: { id: true, status: true, userId: true } });
         if (!session) return respond({ success: false, message: 'Support conversation not found.' });
-        await prisma.chatSession.update({ where: { id: session.id }, data: { status: 'closed' } });
+        if (['closed', 'inactive'].includes(session.status)) return respond({ success: false, message: 'This conversation is already resolved or inactive.' });
+        const closedAt = new Date();
+        await prisma.chatSession.update({ where: { id: session.id }, data: { status: 'closed', lastAdminReadAt: closedAt, updatedAt: closedAt } });
+        if (session.userId) {
+          try {
+            const notification = await prisma.message.create({ data: { userId: session.userId, subject: 'Live chat resolved', content: 'Sitemendr Support marked your live chat as resolved. You can reopen the conversation from the same chat for up to 7 days.', sender: 'Sitemendr' } });
+            notifyUser(session.userId, 'new_system_message', { id: notification.id, subject: notification.subject });
+          } catch (notificationError) {
+            logger.warn('Could not create live chat resolution notification', { chatId, errorCode: notificationError.code || 'LIVE_CHAT_RESOLUTION_NOTIFICATION_ERROR' });
+          }
+        }
         io.to(chatId).emit('chat_closed', { chatId });
+        io.to('admin_room').emit('support_inbox_update', { chatId, hasUnread: false, timestamp: closedAt.toISOString() });
         respond({ success: true });
       } catch (error) {
         logger.error('SOCKET_CHAT_CLOSE_ERROR:', { errorCode: 'SOCKET_CHAT_CLOSE_ERROR', error: error.message, chatId });
@@ -212,8 +535,20 @@ const initSocket = server => {
       }
     });
 
-    socket.on('disconnect', () => logger.info(`User disconnected: ${socket.id}`));
+    socket.on('disconnect', () => {
+      logger.info(`User disconnected: ${socket.id}`);
+      for (const room of socket.rooms) {
+        if (room !== socket.id && room !== 'admin_room' && (socket.data.isAdmin || socket.data.liveChatId === room)) {
+          publishTyping(room, socket.data.isAdmin ? 'agent' : 'user', false);
+        }
+      }
+      if (socket.data.isAdmin) void broadcastSupportAvailability();
+    });
   });
+
+  void expireInactiveChats();
+  const inactiveChatTimer = setInterval(() => { void expireInactiveChats(); }, 60 * 60 * 1000);
+  inactiveChatTimer.unref?.();
 
   return io;
 };

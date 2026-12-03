@@ -161,7 +161,6 @@ const runTests = async () => {
   await testAuthEndpoint('GET', '/api/admin/leads', authToken, null, 'Get All Leads');
   await testAuthEndpoint('GET', '/api/admin/subscriptions', authToken, null, 'Get All Subscriptions');
   await testAuthEndpoint('GET', '/api/admin/assessments', authToken, null, 'Get All Assessments');
-  await testAuthEndpoint('GET', '/api/admin/support', authToken, null, 'Get All Tickets');
   await testAuthEndpoint('GET', '/api/admin/analytics', authToken, null, 'Get Dashboard Analytics');
   await testAuthEndpoint('GET', '/api/admin/system/health', authToken, null, 'Get System Health');
   await testAuthEndpoint('GET', '/api/admin/settings/enforcement', authToken, null, 'Get Enforcement Settings');

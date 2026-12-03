@@ -197,48 +197,6 @@ export interface Lead {
 }
 
 // =============================================================================
-// Support Types
-// =============================================================================
-
-/**
- * Support ticket status
- */
-export type TicketStatus = 'open' | 'in_progress' | 'resolved' | 'closed';
-
-/**
- * Support ticket priority
- */
-export type TicketPriority = 'low' | 'medium' | 'high' | 'urgent';
-
-/**
- * Support ticket entity
- */
-export interface SupportTicket {
-  id: string;
-  userId: string;
-  subject: string;
-  description: string;
-  status: TicketStatus;
-  priority: TicketPriority;
-  assignedTo?: User;
-  messages?: TicketMessage[];
-  createdAt: string;
-  updatedAt?: string;
-}
-
-/**
- * Support ticket message
- */
-export interface TicketMessage {
-  id: string;
-  ticketId: string;
-  userId: string;
-  message: string;
-  isAdmin: boolean;
-  createdAt: string;
-}
-
-// =============================================================================
 // Blog Types
 // =============================================================================
 

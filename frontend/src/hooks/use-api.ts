@@ -1,5 +1,5 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { ApiResponse, User, Subscription, Assessment, Lead, SupportTicket, BlogPost } from '@/lib/types';
+import { ApiResponse, User, Subscription, Assessment, Lead, BlogPost } from '@/lib/types';
 
 // Base API URL
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
@@ -284,39 +284,6 @@ export function useUpdateLead() {
       }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['leads'] });
-    },
-  });
-}
-
-// =============================================================================
-// SUPPORT TICKET HOOKS
-// =============================================================================
-
-/**
- * Get user's support tickets
- */
-export function useSupportTickets() {
-  return useQuery<SupportTicket[]>({
-    queryKey: ['supportTickets'],
-    queryFn: () => fetchApi<ApiResponse<SupportTicket[]>>('/api/client/support').then(r => r.data || []),
-    staleTime: 30 * 1000,
-  });
-}
-
-/**
- * Create support ticket mutation
- */
-export function useCreateTicket() {
-  const queryClient = useQueryClient();
-  
-  return useMutation({
-    mutationFn: async (data: { subject: string; description: string; priority?: string }) =>
-      fetchApi<ApiResponse<SupportTicket>>('/api/client/support', {
-        method: 'POST',
-        body: JSON.stringify(data),
-      }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['supportTickets'] });
     },
   });
 }

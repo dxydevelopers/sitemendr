@@ -8,17 +8,25 @@ import type { ProjectRequest } from './AdminDashboard_types';
 interface Props {
   onCreated: (project: ProjectRequest) => void;
   compact?: boolean;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }
 
 const inputClass = 'mt-2 w-full rounded-xl border border-white/10 bg-[#0A0C10] px-3.5 py-3 text-sm text-white outline-none transition placeholder:text-white/25 focus:border-ai-blue/60';
 const emptyForm = { title: '', clientName: '', email: '', businessName: '', packageIntent: '', timeline: '', budget: '', dueDate: '', summary: '', adminNotes: '' };
 
-export default function AdminCreateBuildProject({ onCreated, compact = false }: Props) {
-  const [open, setOpen] = useState(false);
+export default function AdminCreateBuildProject({ onCreated, compact = false, open: controlledOpen, onOpenChange }: Props) {
+  const [internalOpen, setInternalOpen] = useState(false);
+  const open = controlledOpen ?? internalOpen;
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [created, setCreated] = useState<{ project: ProjectRequest; message: string; accountCreated: boolean; passwordSetupNeeded: boolean; invitationSent: boolean } | null>(null);
   const [form, setForm] = useState(emptyForm);
+
+  const setOpen = (nextOpen: boolean) => {
+    if (controlledOpen === undefined) setInternalOpen(nextOpen);
+    onOpenChange?.(nextOpen);
+  };
 
   const close = () => {
     if (submitting) return;

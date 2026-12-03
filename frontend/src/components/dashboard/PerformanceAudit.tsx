@@ -60,7 +60,7 @@ interface PerformanceAuditProps {
   disabledReason?: string | null;
   actionsLocked?: boolean;
   // Omit this prop entirely to hide the action (e.g. in the admin view) —
-  // pass it to route to a support ticket pre-scoped to this project.
+  // pass it to route the client to the matching project or repair workflow.
   onRequestOptimization?: () => void;
   onRequestRepair?: (finding: string) => void;
 }

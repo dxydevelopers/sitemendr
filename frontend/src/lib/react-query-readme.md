@@ -104,10 +104,6 @@ mutation.mutate({
 - `useAssessment(id)` - Get assessment by ID (with auto-polling)
 - `useCreateAssessment()` - Submit assessment mutation
 
-### Support
-- `useSupportTickets()` - Get user's tickets
-- `useCreateTicket()` - Create ticket mutation
-
 ### Blog
 - `useBlogPosts()` - Get all blog posts
 - `useBlogPost(slug)` - Get post by slug

@@ -31,9 +31,11 @@ import { apiClient } from '@/lib/api';
 
 interface AdminBuildPipelineProps {
   dashboard: UseAdminDashboardReturn;
+  openCreateProject?: boolean;
+  onCreateProjectOpenHandled?: () => void;
 }
 
-export default function AdminBuildPipeline({ dashboard }: AdminBuildPipelineProps) {
+export default function AdminBuildPipeline({ dashboard, openCreateProject = false, onCreateProjectOpenHandled }: AdminBuildPipelineProps) {
   const {
   loading, projectRequests, selectedProjectRequestId, setSelectedProjectRequestId,
   activeAdminBuildChapter, setActiveAdminBuildChapter, buildOperatorView, setBuildOperatorView,
@@ -64,11 +66,18 @@ export default function AdminBuildPipeline({ dashboard }: AdminBuildPipelineProp
   const [meetingEditBusy, setMeetingEditBusy] = useState(false);
   const [meetingEditFeedback, setMeetingEditFeedback] = useState('');
   const [meetingDetailsDraft, setMeetingDetailsDraft] = useState({ title: '', businessName: '', packageIntent: '', budget: '', timeline: '', dueDate: '', summary: '' });
+  const [createProjectDialogOpen, setCreateProjectDialogOpen] = useState(false);
   const handleAdminProjectCreated = (project: ProjectRequest) => {
     dashboard.setProjectRequests(current => [project, ...current.filter(item => item.id !== project.id)]);
     setSelectedProjectRequestId(project.id);
     setActiveAdminBuildChapter(null);
   };
+
+  useEffect(() => {
+    if (!openCreateProject) return;
+    setCreateProjectDialogOpen(true);
+    onCreateProjectOpenHandled?.();
+  }, [openCreateProject, onCreateProjectOpenHandled]);
 
   const resubmitMeetingDetails = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -212,12 +221,21 @@ export default function AdminBuildPipeline({ dashboard }: AdminBuildPipelineProp
     if (request.user?.id) clientsById.set(request.user.id, { id: request.user.id, name: request.user.name || request.user.email || 'Client' });
   });
   const clientsInPipeline = [...clientsById.values()];
+  const passesProjectFilters = (request: ProjectRequest) =>
+    (clientFilter === 'all' || request.user?.id === clientFilter)
+    && (ownerFilter === 'all' || getActionOwner(request) === ownerFilter)
+    && (dueFilter === 'all'
+      || (dueFilter === 'soon' && getDueBucket(request) === 'soon')
+      || (dueFilter === 'overdue' && getDueBucket(request) === 'overdue')
+      || (dueFilter === 'unscheduled' && getDueBucket(request) === 'unscheduled'));
   const filteredProjectRequests = selectedBuildOperatorView ? filteredBySearch.filter(r => selectedBuildOperatorView.statuses.includes(r.status)
-    && (clientFilter === 'all' || r.user?.id === clientFilter)
-    && (ownerFilter === 'all' || getActionOwner(r) === ownerFilter)
-    && (dueFilter === 'all' || (dueFilter === 'soon' && getDueBucket(r) === 'soon') || (dueFilter === 'overdue' && getDueBucket(r) === 'overdue') || (dueFilter === 'unscheduled' && getDueBucket(r) === 'unscheduled'))
+    && passesProjectFilters(r)
   ) : [];
   const buildOperatorCards = buildOperatorViews.map(view => ({ ...view, requests: projectRequests.filter(r => view.statuses.includes(r.status)) }));
+  const activeBoardCards = buildOperatorViews
+    .filter(view => !['completed', 'archived'].includes(view.id))
+    .map(view => ({ ...view, requests: filteredBySearch.filter(request => view.statuses.includes(request.status) && passesProjectFilters(request)) }));
+  const hasProjectFilters = Boolean(buildSearchTerm || clientFilter !== 'all' || ownerFilter !== 'all' || dueFilter !== 'all');
   const isWaitingOnClient = (request: ProjectRequest) => getActionOwner(request) === 'client';
   const activeBuilds = projectRequests.filter(request => !closedBuildStatuses.includes(request.status));
   const needsTeamAction = activeBuilds.filter(request => getActionOwner(request) === 'team');
@@ -226,74 +244,132 @@ export default function AdminBuildPipeline({ dashboard }: AdminBuildPipelineProp
 
   // ---------- LANE OVERVIEW ----------
   if (loading) {
-  return <div className="flex h-80 items-center justify-center border-y border-white/10 text-[10px] font-semibold text-white/32">Loading build requests...</div>;
+  return <div className="space-y-5 animate-pulse"><div className="h-24 border border-white/[0.08] bg-white/[0.025]" /><div className="grid grid-cols-2 gap-2 sm:grid-cols-4">{[0, 1, 2, 3].map(item => <div key={item} className="h-24 border border-white/[0.08] bg-white/[0.025]" />)}</div><div className="h-64 border border-white/[0.08] bg-white/[0.025]" /><span className="sr-only">Loading build pipeline...</span></div>;
   }
   if (projectRequests.length === 0) {
   return (
-  <div className="flex min-h-80 flex-col items-center justify-center border-y border-white/10 px-5 text-center">
-  <Sparkles className="mb-5 h-10 w-10 text-white/18" />
-  <p className="text-sm font-semibold text-white">Start the build pipeline</p>
-  <p className="mt-2 max-w-md text-sm leading-6 text-white/44">Add a project from a client meeting or start with a request submitted by a client.</p>
-  <div className="mt-5"><AdminCreateBuildProject onCreated={handleAdminProjectCreated} /></div>
+  <div className="flex min-h-[22rem] flex-col items-start justify-center border border-white/[0.09] bg-[#0D1015] px-6 py-10 text-left sm:px-10">
+  <span className="grid h-12 w-12 place-items-center border border-ai-blue/20 bg-ai-blue/[0.07] text-ai-blue"><Sparkles className="h-5 w-5" /></span>
+  <p className="mt-6 text-2xl font-semibold tracking-tight text-white">Start with the first build</p>
+  <p className="mt-2 max-w-lg text-sm leading-6 text-white/52">Record a project agreed in a meeting or pick up a request submitted by a client. Each project will move through the same delivery stages.</p>
+  <div className="mt-6"><AdminCreateBuildProject onCreated={handleAdminProjectCreated} open={createProjectDialogOpen} onOpenChange={setCreateProjectDialogOpen} /></div>
   </div>
   );
   }
 
   if (!selectedProjectRequestId && !selectedBuildOperatorView) {
   return (
-  <div className="space-y-5 animate-fade-in">
-  <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-  <div><p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-ai-blue">Build workspace</p><h2 className="mt-1 text-xl font-semibold text-white">Build pipeline</h2><p className="mt-1 text-sm text-white/42">All client-submitted and admin-recorded builds, in one place.</p></div>
-  <AdminCreateBuildProject compact onCreated={handleAdminProjectCreated} />
+  <div className="space-y-7 animate-fade-in pb-8">
+  <div className="flex flex-col gap-5 border-b border-white/10 pb-6 sm:flex-row sm:items-end sm:justify-between">
+  <div><p className="text-xs font-medium text-white/45">Build workspace</p><h2 className="mt-2 text-2xl font-semibold tracking-tight text-white sm:text-3xl">Build pipeline</h2><p className="mt-2 max-w-xl text-sm leading-6 text-white/52">Track each project from the first brief through launch and handoff.</p></div>
+  <AdminCreateBuildProject compact onCreated={handleAdminProjectCreated} open={createProjectDialogOpen} onOpenChange={setCreateProjectDialogOpen} />
   </div>
-  <div className="grid gap-px overflow-hidden rounded-2xl border border-white/[0.07] bg-white/[0.07] sm:grid-cols-2 xl:grid-cols-4">
-    {[{ label: 'Active builds', value: activeBuilds.length, detail: 'Open work in the pipeline', tone: 'text-white' }, { label: 'Team action', value: needsTeamAction.length, detail: 'Ready for the next team step', tone: 'text-ai-blue' }, { label: 'Waiting on client', value: waitingOnClient.length, detail: 'A client decision is next', tone: 'text-amber-300' }, { label: 'Overdue', value: overdueBuilds.length, detail: 'Past the target date', tone: overdueBuilds.length ? 'text-red-300' : 'text-white' }].map(item => <div key={item.label} className="bg-[#0A0C10] px-4 py-4"><p className="text-[10px] font-semibold text-white/38">{item.label}</p><p className={`mt-2 text-2xl font-semibold ${item.tone}`}>{item.value}</p><p className="mt-1 text-[10px] text-white/34">{item.detail}</p></div>)}
+  <div className="grid grid-cols-2 border-y border-white/10 sm:grid-cols-4">
+    {[{ label: 'Active builds', value: activeBuilds.length, detail: 'Open projects', tone: 'text-white' }, { label: 'Team action', value: needsTeamAction.length, detail: 'Next step is ours', tone: 'text-sky-200' }, { label: 'Waiting on client', value: waitingOnClient.length, detail: 'Client decision next', tone: 'text-amber-200' }, { label: 'Overdue', value: overdueBuilds.length, detail: 'Past target date', tone: overdueBuilds.length ? 'text-red-200' : 'text-white' }].map((item, index) => <div key={item.label} className={`min-w-0 px-4 py-4 sm:px-5 sm:py-5 ${index % 2 ? 'border-l border-white/10' : ''} ${index > 1 ? 'border-t border-white/10 sm:border-t-0' : ''} ${index === 2 ? 'sm:border-l border-white/10' : ''}`}><p className="text-xs font-medium text-white/48">{item.label}</p><p className={`mt-2 text-2xl font-semibold tabular-nums sm:text-3xl ${item.tone}`}>{item.value}</p><p className="mt-1 text-xs text-white/40">{item.detail}</p></div>)}
   </div>
-  <div className="grid gap-px overflow-hidden bg-white/10 md:grid-cols-2 xl:grid-cols-4">
-  {buildOperatorCards.map(lane => (
-  <button key={lane.label} type="button" onClick={() => setBuildOperatorView(lane.id)} className="min-h-40 bg-[#0A0C10] px-5 py-5 text-left transition hover:bg-white/[0.035]">
-  <div className="flex items-start justify-between gap-5"><span className="text-3xl font-semibold text-white">{lane.requests.length}</span><ChevronRight className="h-4 w-4 text-white/24" /></div>
-  <p className="mt-8 text-[10px] font-semibold text-white/52">{lane.label}</p>
-  <p className="mt-2 text-xs leading-6 text-white/38">{lane.detail}</p>
-  </button>
-  ))}
-  </div>
+  <section aria-label="Filter build projects" className="border border-white/[0.08] bg-[#0D1015] p-3 sm:p-4">
+    <div className="grid gap-3 lg:grid-cols-[minmax(13rem,1fr)_auto] lg:items-center">
+      <label className="flex min-h-10 items-center gap-2.5 border border-white/10 bg-[#090B0F] px-3 text-white/50 focus-within:border-ai-blue/45">
+        <Search className="h-4 w-4 shrink-0" aria-hidden="true" /><span className="sr-only">Search all active builds</span>
+        <input type="text" placeholder="Search active builds..." value={searchTerm} onChange={event => setSearchTerm(event.target.value)} className="w-full bg-transparent text-sm text-white/90 outline-none placeholder:text-white/38" />
+      </label>
+      <select aria-label="Filter by client" value={clientFilter} onChange={event => setClientFilter(event.target.value)} className="min-h-10 min-w-0 border border-white/10 bg-[#090B0F] px-3 text-xs font-medium text-white/70 outline-none focus:border-ai-blue/45 lg:max-w-56"><option value="all">All clients</option>{clientsInPipeline.map(client => <option key={client.id} value={client.id}>{client.name}</option>)}</select>
+    </div>
+    <div className="mt-3 grid gap-3 border-t border-white/[0.07] pt-3 lg:grid-cols-2">
+      <div className="flex flex-wrap items-center gap-1.5"><span className="mr-1 text-[11px] font-medium text-white/42">Next owner</span>{([{ id: 'all', label: 'Anyone' }, { id: 'team', label: 'Team' }, { id: 'client', label: 'Client' }] as const).map(filter => <button key={filter.id} type="button" aria-pressed={ownerFilter === filter.id} onClick={() => setOwnerFilter(filter.id)} className={`min-h-8 border px-2.5 text-[11px] font-medium transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-ai-blue ${ownerFilter === filter.id ? 'border-ai-blue/35 bg-ai-blue/10 text-white' : 'border-white/10 text-white/48 hover:border-white/20 hover:text-white/80'}`}>{filter.label}</button>)}</div>
+      <div className="flex flex-wrap items-center gap-1.5"><span className="mr-1 text-[11px] font-medium text-white/42">Target date</span>{([{ id: 'all', label: 'Any date' }, { id: 'soon', label: 'Due in 7 days' }, { id: 'overdue', label: 'Overdue' }, { id: 'unscheduled', label: 'No date' }] as const).map(filter => <button key={filter.id} type="button" aria-pressed={dueFilter === filter.id} onClick={() => setDueFilter(filter.id)} className={`min-h-8 border px-2.5 text-[11px] font-medium transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-ai-blue ${dueFilter === filter.id ? 'border-ai-blue/35 bg-ai-blue/10 text-white' : 'border-white/10 text-white/48 hover:border-white/20 hover:text-white/80'}`}>{filter.label}</button>)}</div>
+    </div>
+  </section>
+  <section aria-labelledby="pipeline-stages-title">
+    <div className="mb-4 flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
+      <div><h3 id="pipeline-stages-title" className="text-base font-semibold text-white">Active project stages</h3><p className="mt-1 text-xs text-white/45">See who has the next move and open any project for its full journey.</p></div>
+      <span className="text-xs tabular-nums text-white/40">{activeBuilds.length} active projects</span>
+    </div>
+    <div className="grid items-start gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-6">
+      {activeBoardCards.map(lane => (
+        <section key={lane.id} aria-labelledby={`build-lane-${lane.id}`} className="min-w-0 border border-white/[0.08] bg-[#0D1015]">
+          <header className="flex min-h-[5.5rem] items-start justify-between gap-2 border-b border-white/[0.08] px-3 py-3">
+            <div className="min-w-0"><h4 id={`build-lane-${lane.id}`} className="truncate text-sm font-semibold text-white">{lane.label}</h4><p className="mt-1 line-clamp-2 text-[11px] leading-4 text-white/42">{lane.detail || 'Projects in this stage'}</p></div>
+            <button type="button" onClick={() => setBuildOperatorView(lane.id)} aria-label={`View all ${lane.requests.length} ${lane.label.toLowerCase()} projects`} className="grid h-8 min-w-8 shrink-0 place-items-center border border-white/10 px-2 text-xs font-semibold tabular-nums text-white/75 transition hover:border-ai-blue/40 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-ai-blue">{lane.requests.length}</button>
+          </header>
+          <div className="space-y-2 p-2">
+            {lane.requests.length ? lane.requests.slice(0, 4).map(request => {
+              const dueBucket = getDueBucket(request);
+              const actionOwner = getActionOwner(request);
+              const rowChapter = getAdminBuildChapter(request.status);
+              const progress = getAdminBuildProgress(request.status);
+              const isBlocked = Boolean(request.studioBlockers?.some(blocker => blocker.status !== 'resolved') || request.studioTasks?.some(task => task.status === 'blocked') || request.buildMilestones?.some(milestone => milestone.status === 'blocked'));
+              const action = request.clientConfirmationStatus === 'changes_requested' ? 'Review client correction'
+                : isBlocked ? 'Resolve project blocker'
+                : dueBucket === 'overdue' ? 'Review overdue work'
+                : request.clientConfirmationStatus === 'pending' ? 'Confirm meeting details'
+                : getAdminNextAction(request);
+              const dueLabel = request.dueDate ? new Date(`${String(request.dueDate).slice(0, 10)}T12:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : 'No target date';
+              const ownerStyle = actionOwner === 'client' ? 'border-amber-200/20 bg-amber-200/[0.06] text-amber-100' : 'border-sky-200/20 bg-sky-200/[0.06] text-sky-100';
+              const urgencyStyle = dueBucket === 'overdue' ? 'text-red-200' : dueBucket === 'soon' ? 'text-amber-200' : 'text-white/42';
+              return (
+                <button key={request.id} type="button" onClick={() => { setSelectedProjectRequestId(request.id); setActiveAdminBuildChapter(null); }} className="group block w-full min-w-0 border border-white/[0.07] bg-[#090B0F] p-3 text-left transition hover:border-ai-blue/25 hover:bg-[#11151C] focus-visible:outline focus-visible:outline-2 focus-visible:outline-ai-blue">
+                  <span className="flex min-w-0 items-start justify-between gap-2"><span className="line-clamp-2 text-xs font-semibold leading-5 text-white">{request.title || request.businessName || 'Untitled build'}</span><ChevronRight className="mt-0.5 h-3.5 w-3.5 shrink-0 text-white/28 transition group-hover:translate-x-0.5 group-hover:text-white/75" aria-hidden="true" /></span>
+                  <span className="mt-1 block truncate text-[11px] text-white/45">{request.user?.name || request.user?.email || 'Unknown client'}</span>
+                  {request.source === 'admin_created' && <span className="mt-2 inline-flex border border-sky-300/20 bg-sky-300/[0.05] px-1.5 py-0.5 text-[9px] font-medium text-sky-100">Meeting project</span>}
+                  <span className="mt-3 flex min-w-0 flex-col gap-2 border-t border-white/[0.07] pt-2.5">
+                    <span className="flex items-center justify-between gap-2"><span className={`border px-1.5 py-0.5 text-[9px] font-medium ${ownerStyle}`}>{actionOwner === 'client' ? 'Client next' : 'Team next'}</span><span className={`truncate text-[10px] font-medium ${urgencyStyle}`}>{dueBucket === 'overdue' ? 'Overdue' : dueLabel}</span></span>
+                    <span className="block truncate text-[11px] font-semibold text-white/80">{action}</span>
+                    <span className="flex items-center justify-between gap-2 text-[10px] text-white/40"><span className="truncate">{rowChapter.label}</span><span className="shrink-0 tabular-nums">{progress}%</span></span>
+                    <span className="block h-1 overflow-hidden bg-white/[0.08]"><span className={`block h-full ${isBlocked || dueBucket === 'overdue' ? 'bg-amber-300' : actionOwner === 'client' ? 'bg-violet-300' : 'bg-sky-300'}`} style={{ width: `${progress}%` }} /></span>
+                  </span>
+                </button>
+              );
+            }) : (
+              <p className="px-2 py-5 text-xs leading-5 text-white/38">{hasProjectFilters ? 'No projects match these filters.' : 'No projects in this stage.'}</p>
+            )}
+            {lane.requests.length > 4 && <button type="button" onClick={() => setBuildOperatorView(lane.id)} className="min-h-9 w-full px-2 text-left text-[11px] font-medium text-sky-200/80 transition hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-ai-blue">View all {lane.requests.length} projects <ChevronRight className="ml-1 inline h-3.5 w-3.5" /></button>}
+            {lane.requests.length > 0 && lane.requests.length <= 4 && <button type="button" onClick={() => setBuildOperatorView(lane.id)} className="min-h-9 w-full px-2 text-left text-[11px] font-medium text-white/40 transition hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-ai-blue">Open stage <ChevronRight className="ml-1 inline h-3.5 w-3.5" /></button>}
+          </div>
+        </section>
+      ))}
+    </div>
+  </section>
+  <section aria-label="Completed and archived builds" className="flex flex-col gap-3 border-t border-white/[0.08] pt-5 sm:flex-row sm:items-center sm:justify-between">
+    <div><h3 className="text-sm font-semibold text-white/75">Closed work</h3><p className="mt-1 text-xs text-white/42">Completed projects and archived requests are kept out of the active board.</p></div>
+    <div className="flex flex-wrap gap-2">
+      {buildOperatorCards.filter(lane => ['completed', 'archived'].includes(lane.id)).map(lane => <button key={lane.id} type="button" onClick={() => setBuildOperatorView(lane.id)} className="inline-flex min-h-10 items-center gap-2 border border-white/10 px-3 text-xs font-medium text-white/65 transition hover:border-white/20 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-ai-blue">{lane.label}<span className="tabular-nums text-white/40">{lane.requests.length}</span><ChevronRight className="h-3.5 w-3.5 text-white/35" /></button>)}
+    </div>
+  </section>
   </div>
   );
   }
 
   if (!selectedProjectRequestId && selectedBuildOperatorView) {
   return (
-  <div className="animate-fade-in">
-  <div className="px-5 pb-5 pt-1 lg:px-8">
-  <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
-  <div className="flex min-w-0 items-start gap-4">
-  <button type="button" onClick={() => setBuildOperatorView('overview')} className="mt-0.5 grid h-8 w-8 shrink-0 place-items-center text-white/42 transition hover:text-white"><ArrowLeft className="h-4 w-4" /></button>
-  <h2 className="text-xl font-semibold text-white lg:text-2xl">{selectedBuildOperatorView.label}</h2>
+  <div className="space-y-4 animate-fade-in pb-8">
+  <header className="flex flex-col gap-4 border-b border-white/10 pb-5 sm:flex-row sm:items-center sm:justify-between">
+  <div className="flex min-w-0 items-start gap-3">
+  <button type="button" onClick={() => setBuildOperatorView('overview')} aria-label="Back to build pipeline" className="mt-0.5 grid h-9 w-9 shrink-0 place-items-center border border-white/10 text-white/55 transition hover:border-white/20 hover:bg-white/[0.04] hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-ai-blue"><ArrowLeft className="h-4 w-4" /></button>
+  <div className="min-w-0"><p className="text-xs font-medium text-white/42">Build pipeline / stage</p><div className="mt-1 flex flex-wrap items-center gap-2"><h2 className="text-xl font-semibold tracking-tight text-white sm:text-2xl">{selectedBuildOperatorView.label}</h2><span className="border border-white/10 px-2 py-0.5 text-xs tabular-nums text-white/60">{filteredProjectRequests.length}</span></div><p className="mt-1 text-xs leading-5 text-white/45">{selectedBuildOperatorView.detail || 'Review projects and move the next delivery step forward.'}</p></div>
   </div>
-  <div className="flex flex-wrap items-center gap-4 pl-12 lg:pl-0">
-  {previousBuildOperatorView && <button type="button" onClick={() => setBuildOperatorView(previousBuildOperatorView.id)} className="inline-flex items-center gap-2 text-[10px] font-semibold text-expert-green transition hover:text-expert-green/80"><ChevronRight className="h-3.5 w-3.5 rotate-180" />{previousBuildOperatorView.label}</button>}
-  <label className="group inline-flex h-8 min-w-[11rem] items-center gap-2 text-white/70 transition focus-within:text-white">
-  <Search className="h-3.5 w-3.5 shrink-0" />
-  <input type="text" placeholder={`Search ${selectedBuildOperatorView.label.toLowerCase()}...`} value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} className="w-full bg-transparent text-[10px] font-semibold text-white/90 outline-none placeholder:text-white/45 focus:text-white" />
-  </label>
-  {nextBuildOperatorView && <button type="button" onClick={() => setBuildOperatorView(nextBuildOperatorView.id)} className="inline-flex items-center gap-2 text-[10px] font-semibold text-amber-300 transition hover:text-amber-200">{nextBuildOperatorView.label}<ChevronRight className="h-3.5 w-3.5" /></button>}
+  <div className="flex flex-wrap items-center gap-2 sm:justify-end">
+  {previousBuildOperatorView && <button type="button" onClick={() => setBuildOperatorView(previousBuildOperatorView.id)} className="inline-flex min-h-9 items-center gap-1.5 px-2 text-xs font-medium text-white/48 transition hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-ai-blue"><ChevronRight className="h-3.5 w-3.5 rotate-180" />{previousBuildOperatorView.label}</button>}
+  {nextBuildOperatorView && <button type="button" onClick={() => setBuildOperatorView(nextBuildOperatorView.id)} className="inline-flex min-h-9 items-center gap-1.5 px-2 text-xs font-medium text-white/48 transition hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-ai-blue">{nextBuildOperatorView.label}<ChevronRight className="h-3.5 w-3.5" /></button>}
+  <AdminCreateBuildProject compact onCreated={handleAdminProjectCreated} open={createProjectDialogOpen} onOpenChange={setCreateProjectDialogOpen} />
   </div>
-  </div>
-  </div>
+  </header>
 
-  <div className="flex flex-col gap-3 px-5 py-4 lg:flex-row lg:items-center lg:justify-between lg:px-8">
-  <div><h3 className="text-sm font-semibold text-white">{selectedBuildOperatorView.label}</h3><span className="mt-1 block text-[10px] font-semibold text-white/34">{filteredProjectRequests.length} record{filteredProjectRequests.length === 1 ? '' : 's'}</span></div>
-  <div className="flex flex-wrap items-center gap-2">
-    <select aria-label="Filter by client" value={clientFilter} onChange={event => setClientFilter(event.target.value)} className="h-8 max-w-48 rounded-full border border-white/10 bg-[#0A0C10] px-3 text-[9px] font-semibold text-white/65 outline-none focus:border-ai-blue/45"><option value="all">All clients</option>{clientsInPipeline.map(client => <option key={client.id} value={client.id}>{client.name}</option>)}</select>
-    <span className="mr-1 text-[9px] font-semibold text-white/30">Next action</span>
-    {([{ id: 'all', label: 'Anyone' }, { id: 'team', label: 'Team' }, { id: 'client', label: 'Client' }] as const).map(filter => <button key={filter.id} type="button" aria-pressed={ownerFilter === filter.id} onClick={() => setOwnerFilter(filter.id)} className={`rounded-full border px-3 py-1.5 text-[9px] font-semibold transition ${ownerFilter === filter.id ? 'border-ai-blue/45 bg-ai-blue/10 text-white' : 'border-white/10 text-white/42 hover:text-white/75'}`}>{filter.label}</button>)}
-    <span className="mr-1 text-[9px] font-semibold text-white/30">Target date</span>
-    {([{ id: 'all', label: 'All' }, { id: 'soon', label: 'Due in 7 days' }, { id: 'overdue', label: 'Overdue' }, { id: 'unscheduled', label: 'No date' }] as const).map(filter => <button key={filter.id} type="button" aria-pressed={dueFilter === filter.id} onClick={() => setDueFilter(filter.id)} className={`rounded-full border px-3 py-1.5 text-[9px] font-semibold transition ${dueFilter === filter.id ? 'border-ai-blue/45 bg-ai-blue/10 text-white' : 'border-white/10 text-white/42 hover:text-white/75'}`}>{filter.label}</button>)}
-    <AdminCreateBuildProject compact onCreated={handleAdminProjectCreated} />
+  <section aria-label="Project filters" className="border border-white/[0.08] bg-[#0D1015] p-3 sm:p-4">
+  <div className="grid gap-3 lg:grid-cols-[minmax(13rem,1fr)_auto] lg:items-center">
+  <label className="flex min-h-10 items-center gap-2.5 border border-white/10 bg-[#090B0F] px-3 text-white/50 focus-within:border-ai-blue/45">
+  <Search className="h-4 w-4 shrink-0" aria-hidden="true" /><span className="sr-only">Search projects</span>
+  <input type="text" placeholder={`Search ${selectedBuildOperatorView.label.toLowerCase()}...`} value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} className="w-full bg-transparent text-sm text-white/90 outline-none placeholder:text-white/38" />
+  </label>
+  <select aria-label="Filter by client" value={clientFilter} onChange={event => setClientFilter(event.target.value)} className="min-h-10 min-w-0 border border-white/10 bg-[#090B0F] px-3 text-xs font-medium text-white/70 outline-none focus:border-ai-blue/45 lg:max-w-56"><option value="all">All clients</option>{clientsInPipeline.map(client => <option key={client.id} value={client.id}>{client.name}</option>)}</select>
   </div>
+  <div className="mt-3 grid gap-3 border-t border-white/[0.07] pt-3 lg:grid-cols-2">
+  <div className="flex flex-wrap items-center gap-1.5"><span className="mr-1 text-[11px] font-medium text-white/42">Next action</span>{([{ id: 'all', label: 'Anyone' }, { id: 'team', label: 'Team' }, { id: 'client', label: 'Client' }] as const).map(filter => <button key={filter.id} type="button" aria-pressed={ownerFilter === filter.id} onClick={() => setOwnerFilter(filter.id)} className={`min-h-8 border px-2.5 text-[11px] font-medium transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-ai-blue ${ownerFilter === filter.id ? 'border-ai-blue/35 bg-ai-blue/10 text-white' : 'border-white/10 text-white/48 hover:border-white/20 hover:text-white/80'}`}>{filter.label}</button>)}</div>
+  <div className="flex flex-wrap items-center gap-1.5"><span className="mr-1 text-[11px] font-medium text-white/42">Target date</span>{([{ id: 'all', label: 'Any date' }, { id: 'soon', label: 'Due in 7 days' }, { id: 'overdue', label: 'Overdue' }, { id: 'unscheduled', label: 'No date' }] as const).map(filter => <button key={filter.id} type="button" aria-pressed={dueFilter === filter.id} onClick={() => setDueFilter(filter.id)} className={`min-h-8 border px-2.5 text-[11px] font-medium transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-ai-blue ${dueFilter === filter.id ? 'border-ai-blue/35 bg-ai-blue/10 text-white' : 'border-white/10 text-white/48 hover:border-white/20 hover:text-white/80'}`}>{filter.label}</button>)}</div>
   </div>
-  <div>
+  </section>
+  <div className="overflow-hidden border border-white/[0.08] bg-[#0D1015]">
+  <div className="hidden grid-cols-[minmax(0,1.4fr)_minmax(11rem,0.9fr)_minmax(9rem,0.6fr)] gap-4 border-b border-white/[0.08] px-5 py-3 text-[10px] font-medium text-white/38 md:grid"><span>Project and client</span><span>Next action</span><span>Target date</span></div>
   {filteredProjectRequests.map(request => {
   const rowChapter = getAdminBuildChapter(request.status);
   const rowProgress = getAdminBuildProgress(request.status);
@@ -320,38 +396,32 @@ export default function AdminBuildPipeline({ dashboard }: AdminBuildPipelineProp
 
   return (
   <button key={request.id} type="button" onClick={() => { setSelectedProjectRequestId(request.id); setActiveAdminBuildChapter(null); }}
-  className={`group grid w-full gap-5 border-b border-ai-blue/18 px-5 py-5 text-left transition hover:border-ai-blue/36 hover:bg-white/[0.025] xl:grid-cols-[minmax(0,1fr)_25rem] xl:items-center ${closedBuildStatuses.includes(request.status) ? 'opacity-70 hover:opacity-100' : ''}`}>
+  className={`group w-full border-b border-white/[0.07] text-left transition-colors hover:bg-white/[0.025] focus-visible:relative focus-visible:outline focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-ai-blue ${closedBuildStatuses.includes(request.status) ? 'opacity-70 hover:opacity-100' : ''}`}>
+  <span className="grid gap-4 px-4 py-4 sm:px-5 sm:py-5 md:grid-cols-[minmax(0,1.4fr)_minmax(12rem,0.9fr)_minmax(9rem,0.6fr)] md:items-center md:gap-6">
   <span className="min-w-0">
-  <span className="block truncate text-base font-semibold text-white">{request.title || request.businessName || 'Untitled build'}</span>
-  <span className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 text-[10px] font-semibold ">
-  <span className="inline-flex items-center gap-2 text-amber-300"><Package className="h-3.5 w-3.5" /><span>{projectLabel.replace(/_/g, ' ')}</span></span>
-  {request.source === 'admin_created' && <span className="rounded-full border border-ai-blue/20 px-2.5 py-1 text-[9px] font-semibold text-ai-blue">Meeting project</span>}
-  <span className="inline-flex items-center gap-2 text-expert-green"><UserRound className="h-3.5 w-3.5" /><span>{request.user?.name || 'Unknown client'}</span></span>
-  <span className="inline-flex min-w-0 items-start gap-2 text-ai-blue"><Mail className="h-3.5 w-3.5 shrink-0" /><span className="break-all normal-case ">{request.user?.email || 'No client email'}</span></span>
-  <span className="inline-flex items-center gap-2 text-tech-purple"><CalendarDays className="h-3.5 w-3.5" /><span>{createdAtLabel}</span></span>
-  <span className={`inline-flex items-center gap-2 ${dueBucket === 'overdue' ? 'text-red-300' : dueBucket === 'soon' ? 'text-amber-300' : 'text-white/42'}`}><Clock className="h-3.5 w-3.5" /><span>{dueDateLabel}{dueBucket === 'overdue' ? ' · overdue' : dueBucket === 'soon' ? ' · due soon' : ''}</span></span>
+  <span className="flex flex-wrap items-center gap-2">
+  <span className="min-w-0 truncate text-sm font-semibold text-white sm:text-base">{request.title || request.businessName || 'Untitled build'}</span>
+  <span className={`shrink-0 border px-2 py-0.5 text-[10px] font-medium ${rowClientResponded ? 'border-emerald-300/20 bg-emerald-300/[0.06] text-emerald-200' : rowBlocked || dueBucket === 'overdue' || request.clientConfirmationStatus === 'changes_requested' ? 'border-amber-300/20 bg-amber-300/[0.06] text-amber-200' : request.clientConfirmationStatus === 'pending' ? 'border-white/10 bg-white/[0.03] text-white/55' : 'border-sky-300/20 bg-sky-300/[0.06] text-sky-100'}`}>{rowClientResponded ? 'Client replied' : rowBlocked ? 'Blocked' : dueBucket === 'overdue' ? 'Overdue' : rowState}</span>
+  </span>
+  <span className="mt-2 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-white/52">
+  <span className="inline-flex min-w-0 items-center gap-1.5"><UserRound className="h-3.5 w-3.5 shrink-0 text-white/35" /><span className="truncate">{request.user?.name || request.user?.email || 'Unknown client'}</span></span>
+  {request.user?.name && request.user.email && <span className="hidden truncate text-white/35 lg:inline">{request.user.email}</span>}
+  </span>
+  <span className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-white/42">
+  <span>{projectLabel.replace(/_/g, ' ')}</span><span aria-hidden="true" className="text-white/20">·</span><span>{quoteLabel}</span>
+  {request.source === 'admin_created' && <span className="border border-sky-300/20 bg-sky-300/[0.05] px-2 py-0.5 text-[10px] text-sky-100">Meeting project</span>}
   </span>
   </span>
-  <span className="grid gap-3 sm:grid-cols-2 xl:grid-cols-2">
-  {[
-  { label: 'Next', value: nextAction, color: 'text-amber-300', icon: <ChevronRight className="h-3.5 w-3.5" /> },
-  { label: 'Stage', value: rowChapter.label, color: 'text-ai-blue', icon: <Activity className="h-3.5 w-3.5" /> },
-  { label: 'State', value: rowClientResponded ? 'Client responded' : rowState, color: rowClientResponded ? 'text-expert-green' : rowBlocked ? 'text-amber-300' : dueBucket === 'overdue' ? 'text-red-300' : 'text-white/58', icon: rowClientResponded ? <MessageSquare className="h-3.5 w-3.5" /> : <Clock className="h-3.5 w-3.5" /> },
-  { label: 'Quote', value: quoteLabel, color: 'text-white/72', icon: <CreditCard className="h-3.5 w-3.5" /> },
-  ].map(item => (
-  <span key={item.label} className="min-w-0">
-  <span className="flex items-center gap-1.5 text-[9px] font-semibold text-white/30">{item.icon}<span>{item.label}</span></span>
-  <span className={`mt-1 block truncate text-[11px] font-semibold ${item.color}`}>{item.value}</span>
+  <span className="min-w-0">
+  <span className="flex items-center justify-between gap-3"><span className="text-[11px] font-medium text-white/42">Next step</span><span className="text-[11px] font-semibold text-sky-100">{rowProgress}%</span></span>
+  <span className="mt-1 block truncate text-sm font-semibold text-white/85">{nextAction}</span>
+  <span className="mt-1 block line-clamp-2 text-xs leading-5 text-white/44">{rowAttentionReason}</span>
+  <span className="mt-2 block h-1 overflow-hidden bg-white/[0.08]"><span className={`block h-full ${dueBucket === 'overdue' || rowBlocked ? 'bg-amber-300' : rowClientResponded ? 'bg-emerald-300' : 'bg-sky-300'}`} style={{ width: `${rowProgress}%` }} /></span>
   </span>
-  ))}
-  <span className="sm:col-span-4 xl:col-span-2">
-  <span className="flex items-center justify-between text-[9px] font-semibold "><span className="text-white/46">Progress</span><span className="text-expert-green">{rowProgress}%</span></span>
-  <span className="mt-2 block h-1 bg-white/10"><span className="block h-full bg-expert-green" style={{ width: `${rowProgress}%` }} /></span>
+  <span className="flex min-w-0 items-center justify-between gap-3 border-t border-white/[0.07] pt-3 md:block md:border-0 md:pt-0">
+  <span className="min-w-0"><span className="block text-[11px] font-medium text-white/42">Target date</span><span className={`mt-1 block truncate text-sm font-medium ${dueBucket === 'overdue' ? 'text-red-200' : dueBucket === 'soon' ? 'text-amber-200' : 'text-white/75'}`}>{dueDateLabel}{dueBucket === 'overdue' ? ' · overdue' : dueBucket === 'soon' ? ' · due soon' : ''}</span><span className="mt-1 block text-[10px] text-white/35">Added {createdAtLabel}</span></span>
+  <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-semibold text-white/45 transition group-hover:text-white md:mt-3">Open project<ChevronRight className="h-4 w-4 transition group-hover:translate-x-0.5" /></span>
   </span>
-  </span>
-  <span className={`flex min-w-0 flex-col gap-3 pt-1 text-sm font-semibold leading-6 sm:flex-row sm:items-center sm:justify-between xl:col-span-2 ${rowClientResponded ? 'text-expert-green' : rowChapter.id === 'scope' ? 'text-amber-300' : 'text-white/56'}`}>
-  <span className="min-w-0">{rowAttentionReason}</span>
-  <span className="inline-flex shrink-0 items-center gap-2 text-[10px] font-semibold text-white/48 transition group-hover:text-white">Open {rowChapter.id === 'brief' ? 'brief' : rowChapter.label.toLowerCase()}<ChevronRight className="h-3.5 w-3.5" /></span>
   </span>
   </button>
   );
@@ -376,8 +446,30 @@ export default function AdminBuildPipeline({ dashboard }: AdminBuildPipelineProp
   const requestedAdminBuildChapterIndex = requestedAdminBuildChapter ? adminBuildChapters.findIndex(c => c.id === requestedAdminBuildChapter.id) : -1;
   const canOpenRequestedAdminBuildChapter = Boolean(requestedAdminBuildChapter && (requestedAdminBuildChapterIndex <= defaultAdminBuildChapterIndex || selectedProjectRequest.status === 'completed' || (selectedProjectRequest.status === 'approved' && requestedAdminBuildChapter.id === 'agreement')));
   const selectedAdminBuildChapter = requestedAdminBuildChapter && canOpenRequestedAdminBuildChapter ? requestedAdminBuildChapter : defaultAdminBuildChapter;
-  const selectedAdminBuildChapterIndex = Math.max(0, adminBuildChapters.findIndex(c => c.id === selectedAdminBuildChapter.id));
   const adminBuildPageProgress = Math.round(((defaultAdminBuildChapterIndex + 1) / adminBuildChapters.length) * 100);
+  const selectedProjectDueBucket = getDueBucket(selectedProjectRequest);
+  const selectedProjectHasBlocker = Boolean(selectedProjectRequest.studioBlockers?.some(blocker => blocker.status !== 'resolved')
+    || selectedProjectRequest.studioTasks?.some(task => task.status === 'blocked')
+    || selectedProjectRequest.buildMilestones?.some(milestone => milestone.status === 'blocked'));
+  const selectedProjectNextAction = selectedProjectRequest.clientConfirmationStatus === 'changes_requested' ? 'Review the client correction'
+    : selectedProjectHasBlocker ? 'Resolve a project blocker'
+    : selectedProjectDueBucket === 'overdue' ? 'Review overdue work'
+    : selectedProjectRequest.clientConfirmationStatus === 'pending' ? 'Wait for meeting details confirmation'
+    : getAdminNextAction(selectedProjectRequest);
+  const selectedProjectState = selectedProjectRequest.clientConfirmationStatus === 'changes_requested' ? 'Correction requested'
+    : selectedProjectHasBlocker ? 'Blocked'
+    : selectedProjectDueBucket === 'overdue' ? 'Overdue'
+    : getAdminBuildState(selectedProjectRequest);
+  const selectedProjectStateTone = selectedProjectHasBlocker || selectedProjectDueBucket === 'overdue' || selectedProjectRequest.clientConfirmationStatus === 'changes_requested'
+    ? 'border-amber-300/20 bg-amber-300/[0.06] text-amber-100'
+    : getActionOwner(selectedProjectRequest) === 'client'
+      ? 'border-violet-300/20 bg-violet-300/[0.06] text-violet-100'
+      : selectedProjectRequest.status === 'completed'
+        ? 'border-emerald-300/20 bg-emerald-300/[0.06] text-emerald-100'
+        : 'border-sky-300/20 bg-sky-300/[0.06] text-sky-100';
+  const canOpenBuildChapter = (chapterIndex: number, chapterId: string) => chapterIndex <= defaultAdminBuildChapterIndex
+    || selectedProjectRequest.status === 'completed'
+    || (selectedProjectRequest.status === 'approved' && chapterId === 'agreement');
 
   const selectedBuildMilestones = selectedProjectRequest.buildMilestones || [];
   const selectedBlockedBuildMilestones = selectedBuildMilestones.filter(m => m.status === 'blocked');
@@ -568,38 +660,58 @@ export default function AdminBuildPipeline({ dashboard }: AdminBuildPipelineProp
   };
 
   return (
-  <div className="min-h-[680px] animate-fade-in">
-  <div className="px-5 pb-3 pt-1 lg:px-8">
-  <div className="flex flex-col gap-5 xl:flex-row xl:items-center xl:justify-between">
+  <div className="min-h-[680px] animate-fade-in pb-8">
+  <header className="border border-white/[0.09] bg-[#0D1015]">
+  <div className="grid gap-6 px-4 py-5 sm:px-6 sm:py-6 xl:grid-cols-[minmax(0,1fr)_22rem] xl:items-center xl:px-8">
   <div className="min-w-0">
-  <button type="button" onClick={() => { setSelectedProjectRequestId(null); setActiveAdminBuildChapter(null); }} className="mb-3 grid h-9 w-9 place-items-center text-white/42 transition hover:text-white"><ArrowLeft className="h-4 w-4" /></button>
-  <h3 className="truncate text-2xl font-semibold text-white">{selectedProjectRequest.title || selectedProjectRequest.businessName || 'Untitled build'}</h3>
-  <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-2 text-[10px] font-semibold ">
-  <span className="text-white/38">{selectedProjectRequest.id.slice(-8).toUpperCase()}</span>
-  <span className="inline-flex items-center gap-2 text-expert-green"><UserRound className="h-3.5 w-3.5" />{selectedProjectRequest.user?.name || 'Unknown client'}</span>
-  <span className="inline-flex items-start gap-2 text-ai-blue"><Mail className="mt-0.5 h-3.5 w-3.5 shrink-0" /><span className="break-all normal-case ">{selectedProjectRequest.user?.email || 'No email'}</span></span>
-  <span className="inline-flex items-center gap-2 text-amber-300"><CalendarDays className="h-3.5 w-3.5" />{new Date(selectedProjectRequest.createdAt).toLocaleDateString()}</span>
-  <label className="inline-flex items-center gap-2 text-white/48"><Clock className="h-3.5 w-3.5" /><span>Target</span><input key={selectedProjectRequest.id} aria-label="Project target date" type="date" disabled={selectedProjectRequest.clientConfirmationStatus === 'changes_requested'} defaultValue={selectedProjectRequest.dueDate?.slice(0, 10) || ''} onBlur={event => { if (event.target.value !== (selectedProjectRequest.dueDate?.slice(0, 10) || '')) void handleUpdateProjectRequest(selectedProjectRequest.id, { dueDate: event.target.value || null }); }} className="min-w-0 border-b border-white/12 bg-transparent px-1 py-1 text-[10px] text-white/72 outline-none focus:border-ai-blue/50 disabled:opacity-40" /></label>
+  <div className="flex items-center gap-3">
+  <button type="button" aria-label="Back to build pipeline" onClick={() => { setSelectedProjectRequestId(null); setActiveAdminBuildChapter(null); }} className="grid h-10 w-10 shrink-0 place-items-center border border-white/10 text-white/55 transition hover:border-white/20 hover:bg-white/[0.04] hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-ai-blue"><ArrowLeft className="h-4 w-4" /></button>
+  <p className="min-w-0 truncate text-xs font-medium text-white/42">Build pipeline <span className="px-1.5 text-white/20">/</span> {selectedAdminBuildChapter.label}</p>
+  </div>
+  <div className="mt-4 flex flex-wrap items-center gap-2.5">
+  <h2 className="min-w-0 max-w-full break-words text-2xl font-semibold tracking-tight text-white sm:text-3xl">{selectedProjectRequest.title || selectedProjectRequest.businessName || 'Untitled build'}</h2>
+  <span className={`inline-flex min-h-7 items-center border px-2.5 text-[11px] font-medium ${selectedProjectStateTone}`}>{selectedProjectState}</span>
+  {selectedProjectRequest.source === 'admin_created' && <span className="inline-flex min-h-7 items-center border border-sky-300/20 bg-sky-300/[0.05] px-2.5 text-[11px] font-medium text-sky-100">Meeting project</span>}
+  </div>
+  <div className="mt-3 flex min-w-0 flex-wrap items-center gap-x-5 gap-y-2 text-xs text-white/52">
+  <span className="inline-flex min-w-0 items-center gap-2"><UserRound className="h-3.5 w-3.5 shrink-0 text-white/35" /><span className="truncate">{selectedProjectRequest.user?.name || 'Unknown client'}</span></span>
+  <span className="inline-flex min-w-0 items-center gap-2"><Mail className="h-3.5 w-3.5 shrink-0 text-white/35" /><span className="break-all">{selectedProjectRequest.user?.email || 'No email'}</span></span>
+  <span className="inline-flex items-center gap-2 text-white/40"><CalendarDays className="h-3.5 w-3.5" />Added {new Date(selectedProjectRequest.createdAt).toLocaleDateString()}</span>
+  <span className="border-l border-white/10 pl-4 text-[11px] text-white/35">ID {selectedProjectRequest.id.slice(-8).toUpperCase()}</span>
   </div>
   </div>
-  {selectedAdminBuildChapter.id !== 'brief' && selectedAdminBuildChapter.id !== 'agreement' && (
-  <div className="w-full xl:min-w-[24rem] xl:pt-1">
-  <div className="flex items-center justify-between gap-4 text-[10px] font-semibold text-white/34">
-  <span>{selectedAdminBuildChapter.id === 'build' ? 'In studio' : selectedAdminBuildChapter.id === 'review' ? selectedReviewStatusLabel : selectedProjectRequest.status.replace(/_/g, ' ')}</span>
-  <span>{adminBuildPageProgress}%</span>
+  <aside className="min-w-0 border-t border-white/[0.08] pt-4 xl:border-l xl:border-t-0 xl:pl-5 xl:pt-0">
+  <div className="flex flex-wrap items-start justify-between gap-3">
+  <div><p className="text-[11px] font-medium text-white/42">Current stage</p><p className="mt-1 text-sm font-semibold text-white">{defaultAdminBuildChapter.label}</p></div>
+  <span className="text-right"><span className="block text-[11px] font-medium text-white/42">Progress</span><span className="mt-1 block text-sm font-semibold tabular-nums text-sky-100">{adminBuildPageProgress}%</span></span>
   </div>
-  <div className="mt-2 h-1.5 bg-white/10"><div className="h-full bg-ai-blue" style={{ width: `${adminBuildPageProgress}%` }} /></div>
-  {selectedAdminBuildChapterIndex > 0 && (
-  <button type="button" onClick={() => setActiveAdminBuildChapter(adminBuildChapters[selectedAdminBuildChapterIndex - 1].id)} className="mt-3 inline-flex items-center gap-2 text-[10px] font-semibold text-white/40 transition hover:text-white">
-  <ChevronRight className="h-3.5 w-3.5 rotate-180" />Previous step
-  </button>
-  )}
+  <div className="mt-2 h-1.5 overflow-hidden bg-white/[0.08]" role="progressbar" aria-label="Build journey progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={adminBuildPageProgress}><div className="h-full bg-sky-300 transition-[width]" style={{ width: `${adminBuildPageProgress}%` }} /></div>
+  <p className="mt-3 text-[11px] leading-5 text-white/55"><span className="font-medium text-white/38">Next action</span><br />{selectedProjectNextAction}</p>
+  </aside>
   </div>
-  )}
+  <div className="border-t border-white/[0.08] px-4 py-4 sm:px-6 lg:px-8">
+  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+  <div><h3 className="text-xs font-semibold text-white/80">Build journey</h3><p className="mt-1 text-[11px] text-white/42">Open the current or completed steps to review project decisions.</p></div>
+  <label className="inline-flex items-center gap-2 text-[11px] font-medium text-white/45"><Clock className="h-3.5 w-3.5" /><span>Target date</span><input key={selectedProjectRequest.id} aria-label="Project target date" type="date" disabled={selectedProjectRequest.clientConfirmationStatus === 'changes_requested'} defaultValue={selectedProjectRequest.dueDate?.slice(0, 10) || ''} onBlur={event => { if (event.target.value !== (selectedProjectRequest.dueDate?.slice(0, 10) || '')) void handleUpdateProjectRequest(selectedProjectRequest.id, { dueDate: event.target.value || null }); }} className="min-h-9 min-w-0 border border-white/10 bg-[#090B0F] px-2 text-xs text-white/72 outline-none focus:border-ai-blue/50 disabled:opacity-40" /></label>
   </div>
+  <nav aria-label="Build journey steps" className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-6">
+  {adminBuildChapters.map((chapter, chapterIndex) => {
+    const stepAvailable = canOpenBuildChapter(chapterIndex, chapter.id);
+    const isSelectedStep = selectedAdminBuildChapter.id === chapter.id;
+    const isCurrentFlowStep = defaultAdminBuildChapter.id === chapter.id;
+    const stepComplete = chapterIndex < defaultAdminBuildChapterIndex || selectedProjectRequest.status === 'completed';
+    return (
+      <button key={chapter.id} type="button" disabled={!stepAvailable} aria-current={isCurrentFlowStep ? 'step' : undefined} aria-label={`${chapter.label}, ${isCurrentFlowStep ? 'current stage' : isSelectedStep ? 'open view' : stepComplete ? 'complete' : stepAvailable ? 'available' : 'locked until earlier steps are complete'}`} title={!stepAvailable ? 'This step opens after the project reaches it.' : undefined} onClick={() => setActiveAdminBuildChapter(chapter.id)} className={`flex min-h-12 min-w-0 items-center gap-2.5 border px-2.5 py-2 text-left transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-ai-blue ${isSelectedStep ? 'border-sky-300/40 bg-sky-300/[0.07] text-white' : stepComplete ? 'border-emerald-300/15 bg-emerald-300/[0.025] text-white/75 hover:border-emerald-300/30' : stepAvailable ? 'border-white/[0.09] bg-[#090B0F] text-white/65 hover:border-white/20 hover:text-white' : 'cursor-not-allowed border-white/[0.06] bg-black/10 text-white/30'}`}>
+        <span className={`grid h-7 w-7 shrink-0 place-items-center border text-[10px] font-semibold tabular-nums ${isSelectedStep ? 'border-sky-200/30 bg-sky-200/10 text-sky-100' : stepComplete ? 'border-emerald-200/25 text-emerald-200' : 'border-white/10 text-white/42'}`}>{stepComplete ? <Check className="h-3.5 w-3.5" aria-hidden="true" /> : chapterIndex + 1}</span>
+        <span className="min-w-0"><span className="block truncate text-[11px] font-semibold">{chapter.label}</span><span className="mt-0.5 block truncate text-[10px] text-white/38">{chapter.eyebrow}</span></span>
+      </button>
+    );
+  })}
+  </nav>
   </div>
+  </header>
 
-  <div className={`flex-1 ${selectedAdminBuildChapter.id === 'brief' || selectedAdminBuildChapter.id === 'agreement' ? 'divide-y divide-white/10' : 'grid xl:grid-cols-[minmax(0,1fr)_22rem] xl:divide-x xl:divide-white/10'}`}>
+  <div className={`mt-4 overflow-hidden border border-white/[0.09] bg-[#0D1015] ${selectedAdminBuildChapter.id === 'brief' || selectedAdminBuildChapter.id === 'agreement' ? 'divide-y divide-white/10' : 'grid xl:grid-cols-[minmax(0,1fr)_22rem] xl:divide-x xl:divide-white/10'}`}>
   <section className={`px-5 py-6 lg:px-8 ${selectedAdminBuildChapter.id === 'agreement' && pendingLifecycleMessages.length === 0 ? 'hidden' : ''}`}>
   {pendingLifecycleMessages.length > 0 && selectedProjectRequest.status !== 'cancelled' && (
   <div className="mb-6 border-y border-amber-300/20 py-5">

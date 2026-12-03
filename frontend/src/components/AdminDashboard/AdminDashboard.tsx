@@ -9,7 +9,7 @@
 
 import dynamic from 'next/dynamic';
 import Image from 'next/image';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
   PanelLeftClose, PanelLeftOpen, ChevronLeft, X,
@@ -32,14 +32,13 @@ import AdminResources from './AdminResources';
 import { DrillList } from '@/components/ui/DrillShell';
 
 const AssessmentModal = dynamic(() => import('../AssessmentModal'), { ssr: false });
-const SupportManager = dynamic(() => import('../dashboard/SupportManager'), { ssr: false });
-const ClientConversationManager = dynamic(() => import('./ClientConversationManager'), { ssr: false });
 const LiveSupportManager = dynamic(() => import('../dashboard/LiveSupportManager'), { ssr: false });
 const MilestoneManager = dynamic(() => import('../dashboard/MilestoneManager'), { ssr: false });
 const CommentManager = dynamic(() => import('../dashboard/CommentManager'), { ssr: false });
 
 export default function AdminDashboard({ onLogout, initialTab }: AdminDashboardProps) {
   const dashboard = useAdminDashboard(initialTab);
+  const [openBuildCreatorFromOverview, setOpenBuildCreatorFromOverview] = useState(false);
   const {
   activeTab, setActiveTab, openAdminTab, isSidebarOpen, setIsSidebarOpen, isSidebarExpanded, setIsSidebarExpanded,
   stats, leads, users, subscriptions, assessments, projectRequests, reviewProjects, attentionQueueUnavailable, media, analytics, loading, submitting,
@@ -61,6 +60,12 @@ export default function AdminDashboard({ onLogout, initialTab }: AdminDashboardP
   const currentGroup = adminTabGroups.find(group => group.tabs.includes(activeTab))
     || adminTabGroups.find(group => group.id === activeTab)
     || adminTabGroups[0];
+  const displayedGroup = activeArea || (currentGroup.id === 'client-tools' ? currentGroup : null);
+
+  const handleCreateBuildFromOverview = () => {
+    setOpenBuildCreatorFromOverview(true);
+    openAdminTab('project-requests');
+  };
 
   useEffect(() => {
     const syncRoute = () => {
@@ -90,11 +95,9 @@ export default function AdminDashboard({ onLogout, initialTab }: AdminDashboardP
   users: 'View client accounts and manage access.',
   leads: 'Follow prospective clients and update their status.',
   assessments: 'Review submitted project assessments.',
-  messages: 'Read and respond to client project conversations.',
-  tickets: 'Manage client support requests.',
-  'live-support': 'Respond to active live chats.',
-  comments: 'Review and moderate submitted comments.',
-  resources: 'Manage resources shared with clients.',
+  'live-support': 'Respond to visitors and clients who need help right now.',
+  comments: 'Moderate comments submitted on published blog posts.',
+  resources: 'Publish and maintain guides shared in client workspaces.',
   subscriptions: 'Review billing plans and client agreements.',
   'addon-fulfillment': 'Track add-on setup work.',
   transactions: 'Review payment activity and transaction records.',
@@ -164,26 +167,26 @@ export default function AdminDashboard({ onLogout, initialTab }: AdminDashboardP
   <Image src="/brand/icon-512.png" alt="Sitemendr" width={30} height={30} className="h-[30px] w-[30px] object-contain" />
   <button type="button" onClick={() => setIsSidebarOpen(true)} className="grid h-9 w-9 place-items-center rounded-lg text-white/65 transition hover:bg-white/[0.06] hover:text-white" aria-label="Open navigation" aria-expanded={isSidebarOpen}><PanelLeftOpen className="h-5 w-5" /></button>
   </div>
-  {activeArea && <button type="button" onClick={() => openAdminTab('dashboard')} className="inline-flex h-9 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-white/55 transition hover:bg-white/[0.05] hover:text-white" aria-label="Back to Overview"><ChevronLeft className="h-4 w-4" /><span>Overview</span></button>}
-  {!activeArea && activeTab !== 'dashboard' && currentGroup.tabs.length > 1 && <button type="button" onClick={() => openAdminTab(currentGroup.id)} className="inline-flex h-9 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-white/55 transition hover:bg-white/[0.05] hover:text-white" aria-label={`Back to ${currentGroup.label}`}><ChevronLeft className="h-4 w-4" /><span>{currentGroup.label}</span></button>}
-  <p className="min-w-0 flex-1 truncate text-sm font-semibold text-white">{activeArea?.label || (activeTab === 'dashboard' ? 'Overview' : currentTab?.name || 'Admin workspace')}</p>
+  {displayedGroup && <button type="button" onClick={() => openAdminTab('dashboard')} className="inline-flex h-9 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-white/55 transition hover:bg-white/[0.05] hover:text-white" aria-label="Back to Overview"><ChevronLeft className="h-4 w-4" /><span>Overview</span></button>}
+  {!displayedGroup && activeTab !== 'dashboard' && currentGroup.tabs.length > 1 && <button type="button" onClick={() => openAdminTab(currentGroup.id)} className="inline-flex h-9 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-white/55 transition hover:bg-white/[0.05] hover:text-white" aria-label={`Back to ${currentGroup.label}`}><ChevronLeft className="h-4 w-4" /><span>{currentGroup.label}</span></button>}
+  <p className="min-w-0 flex-1 truncate text-sm font-semibold text-white">{displayedGroup?.label || (activeTab === 'dashboard' ? 'Overview' : currentTab?.name || 'Admin workspace')}</p>
   </header>
 
   <main className={`relative flex-1 overflow-y-auto ${activeTab === 'project-requests' ? 'p-0' : 'p-4 sm:p-6 lg:p-7'}`}>
-  {activeArea && (
+  {displayedGroup && (
   <section className="mx-auto w-full max-w-4xl animate-fade-in">
   <div className="mb-7 border-b border-white/[0.08] pb-6 sm:mb-8 sm:pb-7">
   <div className="flex items-center gap-2 text-xs font-medium text-white/42">
-  <span className={activeArea.accent}>{activeArea.icon}</span>
+  <span className={displayedGroup.accent}>{displayedGroup.icon}</span>
   <span>Admin workspace</span>
   <span aria-hidden="true" className="text-white/22">/</span>
-  <span className="text-white/65">{activeArea.label}</span>
+  <span className="text-white/65">{displayedGroup.label}</span>
   </div>
-  <h1 className="mt-4 text-3xl font-semibold tracking-tight text-white sm:text-4xl">{activeArea.label}</h1>
-  <p className="mt-2 max-w-2xl text-sm leading-6 text-white/52">Choose a destination to continue.</p>
+  <h1 className="mt-4 text-3xl font-semibold tracking-tight text-white sm:text-4xl">{displayedGroup.label}</h1>
+  <p className="mt-2 max-w-2xl text-sm leading-6 text-white/52">{displayedGroup.id === 'communication' ? 'Choose the channel that matches the client’s need and keep the response in the right place.' : displayedGroup.id === 'content' ? 'Manage public content and the conversations attached to it.' : 'Prepare guidance clients can use from their workspace.'}</p>
   </div>
   <DrillList
-  items={activeArea.tabs.map(tabId => {
+  items={displayedGroup.tabs.map(tabId => {
   const tab = adminTabs.find(item => item.id === tabId);
   if (!tab) return null;
   const meta = areaDescriptions[tab.id];
@@ -194,9 +197,9 @@ export default function AdminDashboard({ onLogout, initialTab }: AdminDashboardP
   </section>
   )}
 
-  {activeTab === 'dashboard' && <AdminOverview stats={stats} projectRequests={projectRequests} reviewProjects={reviewProjects} attentionQueueUnavailable={attentionQueueUnavailable} loading={loading} onOpenTab={openAdminTab} />}
+  {activeTab === 'dashboard' && <AdminOverview stats={stats} projectRequests={projectRequests} reviewProjects={reviewProjects} attentionQueueUnavailable={attentionQueueUnavailable} loading={loading} onOpenTab={openAdminTab} onCreateBuild={handleCreateBuildFromOverview} />}
 
-  {activeTab === 'project-requests' && <AdminBuildPipeline dashboard={dashboard} />}
+  {activeTab === 'project-requests' && <AdminBuildPipeline dashboard={dashboard} openCreateProject={openBuildCreatorFromOverview} onCreateProjectOpenHandled={() => setOpenBuildCreatorFromOverview(false)} />}
   {activeTab === 'performance-requests' && <AdminPerformanceRequests />}
   {activeTab === 'repair-requests' && <AdminRepairRequests />}
 
@@ -207,6 +210,9 @@ export default function AdminDashboard({ onLogout, initialTab }: AdminDashboardP
   onUpdateLeadStatus={handleUpdateLeadStatus} onDeleteLead={handleDeleteLead}
   onToggleUserBan={handleToggleUserBan} onUpdateUserRole={handleUpdateUserRole} onDeleteUser={handleDeleteUser}
   onViewAssessment={handleViewAssessment} onDeleteAssessment={handleDeleteAssessment}
+  loading={loading} onStartBuild={handleCreateBuildFromOverview}
+  onOpenSite={(siteId) => dashboard.router.push(`/admin/subscriptions/${siteId}`)}
+  onOpenBuild={(projectId) => { openAdminTab('project-requests'); dashboard.setSelectedProjectRequestId(projectId); dashboard.setActiveAdminBuildChapter(null); }}
   />
   )}
 
@@ -241,8 +247,6 @@ export default function AdminDashboard({ onLogout, initialTab }: AdminDashboardP
   )}
 
   {activeTab === 'milestones' && <div className="animate-fade-in"><MilestoneManager /></div>}
-  {activeTab === 'messages' && <div className="animate-fade-in"><ClientConversationManager /></div>}
-  {activeTab === 'tickets' && <div className="animate-fade-in"><SupportManager /></div>}
   {activeTab === 'live-support' && <div className="animate-fade-in"><LiveSupportManager /></div>}
   {activeTab === 'comments' && <div className="animate-fade-in"><CommentManager /></div>}
   {activeTab === 'resources' && <div className="animate-fade-in"><AdminResources /></div>}

@@ -15,7 +15,6 @@ export interface DashboardStats {
   conversionRate: string;
   revenue?: { total: number };
   subscriptions?: { active: number; suspended: number; total: number };
-  support?: { openTickets: number };
   recentLeads: Array<{ id: string; name: string; email: string; status: string }>;
   recentAssessments: Array<{ id: string; createdAt: string; responses: Record<string, unknown> }>;
   userGrowth: Array<{ date: string; count: number }>;
@@ -40,6 +39,32 @@ export interface User {
   email: string;
   role: string;
   banned: boolean;
+  isEmailVerified?: boolean;
+  lastLogin?: string | null;
+  createdAt?: string;
+  country?: string;
+  defaultCurrency?: string;
+  _count?: {
+    subscriptions?: number;
+    projectRequests?: number;
+    attentionProjectRequests?: number;
+    payments?: number;
+  };
+  subscriptions?: Array<{
+    id: string;
+    status: string;
+    siteName?: string | null;
+    customName?: string | null;
+    domain?: string | null;
+  }>;
+  projectRequests?: Array<{
+    id: string;
+    title: string;
+    status: string;
+    dueDate?: string | null;
+    clientConfirmationStatus?: string;
+    updatedAt?: string;
+  }>;
 }
 
 export interface Addon {

@@ -127,18 +127,6 @@ All errors follow a consistent format:
             createdAt: { type: 'string', format: 'date-time' }
           }
         },
-        SupportTicket: {
-          type: 'object',
-          properties: {
-            id: { type: 'string', format: 'uuid' },
-            userId: { type: 'string', format: 'uuid' },
-            subject: { type: 'string' },
-            description: { type: 'string' },
-            status: { type: 'string', enum: ['open', 'in_progress', 'resolved', 'closed'] },
-            priority: { type: 'string', enum: ['low', 'medium', 'high', 'urgent'] },
-            createdAt: { type: 'string', format: 'date-time' }
-          }
-        }
       },
       responses: {
         Unauthorized: {
@@ -204,7 +192,6 @@ All errors follow a consistent format:
       { name: 'Assessments', description: 'AI Website Assessment' },
       { name: 'Payments', description: 'Payment processing via Paystack' },
       { name: 'Leads', description: 'Lead management' },
-      { name: 'Support', description: 'Support ticket management' },
       { name: 'Blog', description: 'Blog management' },
       { name: 'Analytics', description: 'Analytics and reporting' },
       { name: 'Health', description: 'System health and monitoring' }

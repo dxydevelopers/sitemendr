@@ -1,7 +1,6 @@
 const express = require('express');
 const router = express.Router();
 const clientController = require('../controllers/client');
-const supportController = require('../controllers/supportController');
 const repairController = require('../controllers/repairController');
 const billingDocumentsController = require('../controllers/billingDocumentsController');
 const { authenticate } = require('../middleware/auth');
@@ -10,16 +9,10 @@ const { checkPaymentStatus, enforcePaymentForAPI } = require('../middleware/paym
 // All client routes require authentication
 router.use(authenticate);
 
-// Support and messages must remain reachable so clients can contact the team
-// even when payment enforcement pauses site-management features.
-router.get('/messages', clientController.getMessages);
-router.post('/messages', clientController.sendMessage);
-router.post('/messages/:id/replies', clientController.replyToMessage);
-router.post('/messages/:id/read', clientController.markMessageRead);
-router.put('/messages/:id', clientController.updateMessage);
+// System notifications remain reachable even when payment enforcement pauses site-management features.
+router.get('/notifications', clientController.getNotifications);
+router.post('/notifications/:id/read', clientController.markNotificationRead);
 router.get('/resources', clientController.getResources);
-router.get('/support', supportController.getUserTickets);
-router.post('/support', supportController.createTicket);
 // Repair requests are a separately quoted service and must remain accessible
 // so clients can report issues, follow progress, and pay repair invoices.
 router.get('/repair/requests', repairController.getClientRepairRequests);

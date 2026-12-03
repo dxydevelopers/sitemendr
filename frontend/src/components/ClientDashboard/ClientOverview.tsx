@@ -1,26 +1,24 @@
 // A focused client workspace summary built from the account's real activity.
 'use client';
 
-import { Activity, ArrowRight, Globe, MessageSquare, Rocket } from 'lucide-react';
-import type { ClientProject, ClientActivity, CustomDomain, BillingItem, SupportTicket } from './ClientDashboard_types';
+import { Activity, ArrowRight, Bell, Globe, Rocket } from 'lucide-react';
+import type { ClientProject, ClientActivity, CustomDomain, BillingItem } from './ClientDashboard_types';
 
 interface ClientOverviewProps {
   selectedProject?: ClientProject | null;
   projectsCount: number;
   domains: CustomDomain[];
   billing: BillingItem[];
-  tickets: SupportTicket[];
-  unreadMessages: number;
+  unreadNotifications: number;
   activities: ClientActivity[];
   liveSites: ClientProject[];
   onOpenTab: (tab: string) => void;
 }
 
 export default function ClientOverview({
-  selectedProject, projectsCount, domains, billing, tickets,
-  unreadMessages, activities, liveSites, onOpenTab,
+  selectedProject, projectsCount, domains, billing,
+  unreadNotifications, activities, liveSites, onOpenTab,
 }: ClientOverviewProps) {
-  const openTickets = tickets.filter(ticket => ticket.status !== 'resolved' && ticket.status !== 'closed').length;
   const liveSitesCount = liveSites.length;
   const selectedProjectIsLive = Boolean(selectedProject && liveSites.some(site => site.id === selectedProject.id));
   const buildProject = selectedProject && !selectedProjectIsLive
@@ -34,8 +32,7 @@ export default function ClientOverview({
   const summary = [
     { label: 'Live sites', value: liveSitesCount, tab: 'mysites' },
     { label: 'Domains', value: domains.length, tab: 'domains' },
-    { label: 'Open support', value: openTickets, tab: 'tickets' },
-    { label: 'Unread messages', value: unreadMessages, tab: 'messages' },
+    { label: 'Unread notifications', value: unreadNotifications, tab: 'notifications' },
     { label: 'Billing items', value: billing.length, tab: 'billing' },
   ];
 
@@ -106,9 +103,9 @@ export default function ClientOverview({
             <Activity className="h-4 w-4 text-white/45" />
             <h3 className="text-sm font-semibold text-white">Recent activity</h3>
           </div>
-          {unreadMessages > 0 && (
-            <button type="button" onClick={() => onOpenTab('messages')} className="inline-flex items-center gap-1.5 text-xs font-medium text-ai-blue hover:text-white">
-              <MessageSquare className="h-3.5 w-3.5" /> {unreadMessages} unread
+          {unreadNotifications > 0 && (
+            <button type="button" onClick={() => onOpenTab('notifications')} className="inline-flex items-center gap-1.5 text-xs font-medium text-ai-blue hover:text-white">
+              <Bell className="h-3.5 w-3.5" /> {unreadNotifications} unread
             </button>
           )}
         </div>

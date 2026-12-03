@@ -146,19 +146,6 @@ All errors follow a consistent format:
             createdAt: { type: 'string', format: 'date-time' }
           }
         },
-        // Support Ticket
-        SupportTicket: {
-          type: 'object',
-          properties: {
-            id: { type: 'string', format: 'uuid' },
-            userId: { type: 'string', format: 'uuid' },
-            subject: { type: 'string' },
-            description: { type: 'string' },
-            status: { type: 'string', enum: ['open', 'in_progress', 'resolved', 'closed'] },
-            priority: { type: 'string', enum: ['low', 'medium', 'high', 'urgent'] },
-            createdAt: { type: 'string', format: 'date-time' }
-          }
-        }
       },
       responses: {
         Unauthorized: {
@@ -263,10 +250,6 @@ All errors follow a consistent format:
       {
         name: 'Leads',
         description: 'Lead management'
-      },
-      {
-        name: 'Support',
-        description: 'Support ticket management'
       },
       {
         name: 'Blog',

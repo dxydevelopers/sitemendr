@@ -32,6 +32,7 @@ router.delete('/leads/:id', adminController.deleteLead);
 // User management
 router.delete('/users/:id', adminController.deleteUser);
 router.get('/users', adminController.getUsers);
+router.get('/users/:id', adminController.getUserDetails);
 router.post('/users/:id/password-setup', adminController.sendClientPasswordSetup);
 router.put('/users/:id/role', [
   body('role').isIn(['user', 'admin', 'client']).withMessage('Invalid role'),
@@ -77,22 +78,11 @@ router.post('/project-requests/:id/studio/blockers', adminController.createStudi
 router.put('/project-requests/:id/studio/blockers/:blockerId', adminController.updateStudioBlocker);
 router.post('/project-requests/:id/studio/updates', adminController.createStudioUpdate);
 
-// Support tickets
+// Client resource library
 router.get('/resources', adminController.getAdminResources);
 router.post('/resources', adminController.createAdminResource);
 router.put('/resources/:id', adminController.updateAdminResource);
 router.delete('/resources/:id', adminController.deleteAdminResource);
-router.get('/messages', adminController.getClientConversations);
-router.post('/messages/:id/read', adminController.markClientConversationRead);
-router.post('/messages/:id/replies', adminController.replyToClientConversation);
-router.get('/support', adminController.getAllSupportTickets);
-router.post('/support/:id/read', adminController.markSupportTicketRead);
-router.get('/support/:id', adminController.getSupportTicket);
-router.put('/support/:id', adminController.updateSupportTicket);
-router.post('/support/:id/messages', [
-  body('content').notEmpty().withMessage('Message content is required'),
-  validate
-], adminController.addSupportTicketMessage);
 
 // Subscription & Template management
 router.get('/subscriptions', adminController.getSubscriptions);
@@ -120,6 +110,10 @@ router.put('/milestones/:id', adminController.updateMilestone);
 router.delete('/milestones/:id', adminController.deleteMilestone);
 
 // Enforcement Settings
+router.get('/support-chat/knowledge', adminController.getSupportChatKnowledge);
+router.put('/support-chat/knowledge', adminController.updateSupportChatKnowledge);
+router.get('/support-chat/prompts', adminController.getSupportChatPrompts);
+router.put('/support-chat/prompts', adminController.updateSupportChatPrompts);
 router.get('/settings/enforcement', adminController.getEnforcementSettings);
 router.put('/settings/enforcement', adminController.updateEnforcementSettings);
 

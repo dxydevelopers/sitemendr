@@ -10,7 +10,6 @@ import {
   LifeBuoy,
   LockKeyhole,
   Mail,
-  MessageSquare,
   Phone,
   ReceiptText,
   SearchCheck,
@@ -26,12 +25,6 @@ const supportPaths = [
     href: '#public-guidance',
   },
   {
-    title: 'Open a private ticket',
-    copy: 'For clients whose issue belongs to a project, payment, file, or delivery record.',
-    icon: MessageSquare,
-    href: '/dashboard?tab=support',
-  },
-  {
     title: 'Review billing context',
     copy: 'For invoices, receipts, subscriptions, confirmations, and payment questions.',
     icon: CreditCard,
@@ -45,12 +38,11 @@ const supportPaths = [
   },
 ];
 
-const ticketDetails = [
-  'What happened and when it started',
-  'The page, project, payment, or file involved',
-  'Screenshots, links, receipts, or access notes if needed',
-  'What you expected to happen instead',
-  'How urgent the issue is for the business',
+const helpDetails = [
+  'Build questions stay in that project’s Build conversation.',
+  'Site problems and fixes start in Repair.',
+  'General questions can start from the support chat bubble in the workspace.',
+  'Invoices and payment notices are available in Billing and Notifications.',
 ];
 
 const supportSituations = [
@@ -91,12 +83,6 @@ const contactMethods = [
     href: 'tel:+254790057596',
     icon: Phone,
   },
-  {
-    title: 'Ticket',
-    value: 'Dashboard support',
-    href: '/dashboard?tab=support',
-    icon: MessageSquare,
-  },
 ];
 
 export default function HelpCenter() {
@@ -128,9 +114,6 @@ export default function HelpCenter() {
               Sitemendr support separates public guidance from private client issues. Simple questions can begin here. Work-specific problems belong inside the workspace, where project history, billing, files, and delivery notes can stay connected.
             </p>
             <div className="mt-10 flex flex-col gap-3 sm:flex-row sm:flex-wrap">
-              <SupportAction href="/dashboard?tab=support" tone="light">
-                Open Support Ticket
-              </SupportAction>
               <SupportAction href="#public-guidance">
                 Choose Route
               </SupportAction>
@@ -220,13 +203,13 @@ export default function HelpCenter() {
             <div className="max-w-2xl">
               <LockKeyhole className="h-6 w-6 text-expert-green" />
               <h2 className="mt-7 break-words font-[var(--font-space-grotesk)] text-xl font-semibold leading-[1.06] tracking-[-0.02em] sm:text-2xl md:text-3xl md:tracking-[-0.03em]">
-                Private tickets are for issues that need the record around them.
+                Get help in the place that has the right context.
               </h2>
               <p className="mt-7 text-base leading-8 text-white/64 md:text-lg">
-                If the question involves a project, payment, screenshot, file, login note, handoff item, or technical finding, it belongs in the dashboard. That keeps the answer tied to the work instead of floating away from the details.
+                Project decisions, site repairs, and general questions each have a clear route in your dashboard, so the people helping you can see what the request is about.
               </p>
               <div className="mt-10 grid gap-px overflow-hidden bg-white/10">
-                {ticketDetails.map((detail, index) => (
+                {helpDetails.map((detail, index) => (
                   <div key={detail} className="grid gap-5 bg-[#05070a] p-5 ring-1 ring-white/10 sm:grid-cols-[auto_1fr]">
                     <span className="text-xs font-bold uppercase tracking-[0.1em] text-white/36">T0{index + 1}</span>
                     <p className="text-sm font-semibold leading-7 text-white/64">{detail}</p>
@@ -341,9 +324,6 @@ export default function HelpCenter() {
               That is how support stays private, useful, and connected to the work Sitemendr is responsible for.
             </p>
             <div className="mt-10 flex flex-col gap-3 sm:flex-row sm:flex-wrap">
-              <SupportAction href="/dashboard?tab=support" tone="light">
-                Open Support Ticket
-              </SupportAction>
               <SupportAction href="/workspace">
                 View Workspace
               </SupportAction>

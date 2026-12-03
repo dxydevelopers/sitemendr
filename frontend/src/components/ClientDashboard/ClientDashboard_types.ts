@@ -245,25 +245,13 @@ export interface BillingRefundItem {
   sourcePaymentReferences?: string[] | null;
 }
 
-export interface MessageItem {
+export interface NotificationItem {
   id: string;
   subject: string;
   content: string;
   createdAt: string;
   sender?: string;
   isRead?: boolean;
-  threadId?: string | null;
-  replies?: MessageItem[];
-}
-
-export interface SupportTicket {
-  id: string;
-  subject: string;
-  message: string;
-  status: string;
-  priority: string;
-  createdAt: string;
-  messages?: Array<{ id: string; content: string; isAdmin: boolean; isRead: boolean; createdAt: string }>;
 }
 
 export interface ResourceItem {

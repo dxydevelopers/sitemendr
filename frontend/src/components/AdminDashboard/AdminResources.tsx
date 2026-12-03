@@ -69,7 +69,7 @@ export default function AdminResources() {
 
   return <section className="mx-auto max-w-6xl space-y-6">
     <header className="flex flex-wrap items-end justify-between gap-4">
-      <div><p className="text-xs font-semibold uppercase tracking-[.18em] text-tech-purple">Support library</p><h2 className="mt-2 text-2xl font-semibold text-white">Client resources</h2><p className="mt-2 max-w-2xl text-sm leading-6 text-white/50">Write in-dashboard guides, add links, and keep drafts private until they are ready to publish.</p></div>
+      <div><p className="text-xs font-semibold uppercase tracking-[.18em] text-tech-purple">Client tools</p><h2 className="mt-2 text-2xl font-semibold text-white">Client resources</h2><p className="mt-2 max-w-2xl text-sm leading-6 text-white/50">Publish reusable guides and links in client workspaces. Keep drafts private until they are ready to share.</p></div>
       <div className="rounded-xl border border-white/10 bg-white/[.03] px-4 py-3 text-sm text-white/65">{resources.length} {resources.length === 1 ? 'resource' : 'resources'}</div>
     </header>
 

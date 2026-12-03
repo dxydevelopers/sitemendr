@@ -15,6 +15,7 @@
                     "db:migrate:project-requests": "node scripts/applyProjectRequestSchema.js",
                     "db:remove-booking": "node scripts/removeBookingSystem.js",
                     "db:migrate:support-message-threads": "node scripts/applySupportMessageThreads.js",
+                    "db:migrate:support-chat": "node scripts/applySupportChatMigration.js",
                     "postinstall": "prisma generate --schema=prisma/schema.prisma"
                 },
     "keywords":  [

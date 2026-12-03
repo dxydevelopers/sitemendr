@@ -13,6 +13,69 @@ const { AVAILABILITY_SUMMARY_DAYS, AVAILABILITY_HISTORY_RETENTION_DAYS, UPTIME_C
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const { notify } = require('../services/notify');
+const { DEFAULT_SUPPORT_CHAT_PROMPTS, normalizeSupportChatPrompts } = require('../services/supportChatPrompts');
+const { DEFAULT_SUPPORT_CHAT_KNOWLEDGE, normalizeSupportChatKnowledge } = require('../services/supportChatKnowledge');
+
+exports.getSupportChatKnowledge = async (_req, res) => {
+  try {
+    const setting = await prisma.setting.findUnique({ where: { key: 'support_chat_knowledge' }, select: { value: true } });
+    res.json({ success: true, data: normalizeSupportChatKnowledge(setting?.value || DEFAULT_SUPPORT_CHAT_KNOWLEDGE) });
+  } catch (error) {
+    logger.error('GET_SUPPORT_CHAT_KNOWLEDGE_ERROR:', { error: error.message });
+    res.status(500).json({ success: false, message: 'Could not load assistant guidance.' });
+  }
+};
+
+exports.updateSupportChatKnowledge = async (req, res) => {
+  try {
+    const data = req.body?.data;
+    if (!Array.isArray(data?.articles) || data.articles.length > 24 || data.articles.some(article =>
+      typeof article?.title !== 'string' || article.title.trim().length > 120 ||
+      typeof article?.content !== 'string' || article.content.length > 6000 ||
+      (Array.isArray(article?.keywords) && article.keywords.length > 30)
+    )) {
+      return res.status(400).json({ success: false, message: 'Guidance must contain up to 24 articles, with titles under 120 characters and article text under 6,000 characters.' });
+    }
+    const knowledge = normalizeSupportChatKnowledge(data);
+    const setting = await prisma.setting.upsert({
+      where: { key: 'support_chat_knowledge' },
+      create: { key: 'support_chat_knowledge', value: knowledge },
+      update: { value: knowledge }
+    });
+    res.json({ success: true, data: normalizeSupportChatKnowledge(setting.value), message: 'Assistant guidance saved.' });
+  } catch (error) {
+    logger.error('UPDATE_SUPPORT_CHAT_KNOWLEDGE_ERROR:', { error: error.message });
+    res.status(500).json({ success: false, message: 'Could not save assistant guidance.' });
+  }
+};
+
+exports.getSupportChatPrompts = async (_req, res) => {
+  try {
+    const setting = await prisma.setting.findUnique({ where: { key: 'support_chat_prompts' }, select: { value: true } });
+    res.json({ success: true, data: normalizeSupportChatPrompts(setting?.value || DEFAULT_SUPPORT_CHAT_PROMPTS) });
+  } catch (error) {
+    logger.error('GET_SUPPORT_CHAT_PROMPTS_ERROR:', { error: error.message });
+    res.status(500).json({ success: false, message: 'Could not load live chat prompts.' });
+  }
+};
+
+exports.updateSupportChatPrompts = async (req, res) => {
+  try {
+    const prompts = normalizeSupportChatPrompts(req.body?.data);
+    if (prompts.prompts.length > 12 || prompts.prompts.some(prompt => prompt.followUps.length > 8)) {
+      return res.status(400).json({ success: false, message: 'Live chat supports up to 12 prompts and 8 follow-up choices per prompt.' });
+    }
+    const setting = await prisma.setting.upsert({
+      where: { key: 'support_chat_prompts' },
+      create: { key: 'support_chat_prompts', value: prompts },
+      update: { value: prompts }
+    });
+    res.json({ success: true, data: normalizeSupportChatPrompts(setting.value), message: 'Live chat prompts saved.' });
+  } catch (error) {
+    logger.error('UPDATE_SUPPORT_CHAT_PROMPTS_ERROR:', { error: error.message });
+    res.status(500).json({ success: false, message: 'Could not save live chat prompts.' });
+  }
+};
 
 const isPerformanceContextMigrationPending = error => error?.code === 'P2022'
   && /performanceContext/i.test(`${error?.meta?.column || ''} ${error?.message || ''}`);
@@ -219,7 +282,6 @@ exports.getAdminStats = async (req, res) => {
       activeSubscriptions,
       suspendedSubscriptions,
       totalRevenue,
-      openTickets,
       recentLeads,
       recentAssessments
     ] = await runInBatches([
@@ -233,7 +295,6 @@ exports.getAdminStats = async (req, res) => {
         where: { status: 'completed' },
         _sum: { amount: true }
       }),
-      () => prisma.supportTicket.count({ where: { status: { not: 'closed' } } }),
       () => prisma.lead.findMany({
         orderBy: { createdAt: 'desc' },
         select: {
@@ -329,9 +390,6 @@ exports.getAdminStats = async (req, res) => {
           active: activeSubscriptions,
           suspended: suspendedSubscriptions,
           total: activeSubscriptions + suspendedSubscriptions
-        },
-        support: {
-          openTickets
         },
         revenue: {
           total: (totalRevenue._sum.amount || 0) / 100
@@ -685,16 +743,62 @@ exports.deleteLead = async (req, res) => {
 // User management functions
 exports.getUsers = async (req, res) => {
   try {
-    const users = await prisma.user.findMany({
-      include: {
-        subscriptions: true
-      },
-      orderBy: { createdAt: 'desc' }
-    });
+    const search = typeof req.query.search === 'string' ? req.query.search.trim().slice(0, 120) : '';
+    const where = {
+      role: { in: ['user', 'client'] },
+      ...(search ? {
+        OR: [
+          { name: { contains: search, mode: 'insensitive' } },
+          { email: { contains: search, mode: 'insensitive' } },
+          { subscriptions: { some: { OR: [
+            { siteName: { contains: search, mode: 'insensitive' } },
+            { customName: { contains: search, mode: 'insensitive' } },
+            { domain: { contains: search, mode: 'insensitive' } }
+          ] } } },
+          { projectRequests: { some: { serviceType: 'build', title: { contains: search, mode: 'insensitive' } } } }
+        ]
+      } : {})
+    };
+    const terminalBuildStatuses = ['completed', 'cancelled', 'canceled', 'archived', 'rejected', 'declined'];
+    const [users, attentionBuilds] = await Promise.all([
+      prisma.user.findMany({
+        where,
+        select: {
+          id: true, name: true, email: true, role: true, banned: true,
+          isEmailVerified: true, lastLogin: true, createdAt: true,
+          country: true, defaultCurrency: true,
+          _count: {
+            select: {
+              subscriptions: true,
+              projectRequests: { where: { serviceType: 'build', status: { notIn: terminalBuildStatuses } } }
+            }
+          }
+        },
+        orderBy: { createdAt: 'desc' }
+      }),
+      prisma.projectRequest.groupBy({
+        by: ['userId'],
+        where: {
+          serviceType: 'build',
+          status: { notIn: terminalBuildStatuses },
+          user: { role: { in: ['user', 'client'] } },
+          OR: [
+            { clientConfirmationStatus: 'changes_requested' },
+            { dueDate: { lte: new Date() } }
+          ]
+        },
+        _count: { _all: true }
+      })
+    ]);
+    const attentionCountByUser = new Map(attentionBuilds.map(row => [row.userId, row._count._all]));
+    const data = users.map(user => ({
+      ...user,
+      _count: { ...user._count, attentionProjectRequests: attentionCountByUser.get(user.id) || 0 }
+    }));
 
     res.json({
       success: true,
-      data: users
+      data
     });
   } catch (error) {
     logger.error('GET_USERS_ERROR:', error);
@@ -702,6 +806,31 @@ exports.getUsers = async (req, res) => {
       success: false,
       message: 'Failed to retrieve users'
     });
+  }
+};
+
+exports.getUserDetails = async (req, res) => {
+  try {
+    const user = await prisma.user.findUnique({
+      where: { id: req.params.id },
+      select: {
+        id: true, name: true, email: true, role: true, banned: true,
+        isEmailVerified: true, lastLogin: true, createdAt: true,
+        country: true, defaultCurrency: true,
+        _count: { select: { payments: true } },
+        subscriptions: { select: { id: true, status: true, siteName: true, customName: true, domain: true } },
+        projectRequests: {
+          where: { serviceType: 'build' },
+          orderBy: { updatedAt: 'desc' },
+          select: { id: true, title: true, status: true, dueDate: true, clientConfirmationStatus: true, updatedAt: true }
+        }
+      }
+    });
+    if (!user) return res.status(404).json({ success: false, message: 'Client account not found.' });
+    return res.json({ success: true, data: user });
+  } catch (error) {
+    logger.error('GET_USER_DETAILS_ERROR:', error);
+    return res.status(500).json({ success: false, message: 'Could not load this client record.' });
   }
 };
 
@@ -784,9 +913,12 @@ exports.deleteUser = async (req, res) => {
     
     // Check for P2003: Foreign key constraint failed
     if (error.code === 'P2003') {
-      return res.status(400).json({
+      const paymentHistory = String(error.meta?.constraint || '').includes('Payment_userId');
+      return res.status(409).json({
         success: false,
-        message: 'Cannot delete user as they have active subscriptions or other associated records. Please cancel or delete those first.'
+        message: paymentHistory
+          ? 'This account was not deleted because it has payment history that must be retained. Suspend access instead, or follow your data retention process.'
+          : 'This account was not deleted because other records still depend on it. Resolve the linked records first, or suspend access instead.'
       });
     }
 
@@ -3137,258 +3269,6 @@ exports.createStudioUpdate = async (req, res) => {
   } catch (error) {
     logger.error('CREATE_STUDIO_UPDATE_ERROR:', error);
     res.status(500).json({ success: false, message: 'Failed to publish Studio update' });
-  }
-};
-
-// Support ticket management
-exports.getAllSupportTickets = async (req, res) => {
-  try {
-    const { status, priority } = req.query;
-    const where = {};
-    if (status) where.status = status;
-    if (priority) where.priority = priority;
-
-    const tickets = await prisma.supportTicket.findMany({
-      where,
-      include: {
-        user: {
-          select: {
-            id: true,
-            name: true,
-            email: true
-          }
-        },
-        messages: {
-          orderBy: { createdAt: 'desc' },
-          take: 1
-        },
-        _count: { select: { messages: { where: { isAdmin: false, isRead: false } } } }
-      },
-      orderBy: { createdAt: 'desc' }
-    });
-
-    res.json({
-      success: true,
-      data: tickets.map(t => ({
-        ...t,
-        lastMessage: t.messages[0]?.content
-      }))
-    });
-  } catch (error) {
-    logger.error('GET_ALL_SUPPORT_TICKETS_ERROR:', error);
-    res.status(500).json({
-      success: false,
-      message: 'Failed to retrieve support tickets'
-    });
-  }
-};
-
-exports.markSupportTicketRead = async (req, res) => {
-  try {
-    const { id } = req.params;
-    const ticket = await prisma.supportTicket.findUnique({ where: { id }, select: { id: true } });
-    if (!ticket) return res.status(404).json({ success: false, message: 'Ticket not found.' });
-    await prisma.supportMessage.updateMany({
-      where: { ticketId: id, isAdmin: false, isRead: false },
-      data: { isRead: true }
-    });
-    res.json({ success: true });
-  } catch (error) {
-    logger.error('MARK_ADMIN_SUPPORT_TICKET_READ_ERROR:', error);
-    res.status(500).json({ success: false, message: 'Failed to update ticket read state.' });
-  }
-};
-
-exports.getClientConversations = async (req, res) => {
-  try {
-    const messages = await prisma.message.findMany({
-      where: { threadId: null },
-      include: {
-        user: { select: { id: true, name: true, email: true } },
-        replies: { orderBy: { createdAt: 'asc' } }
-      },
-      orderBy: { createdAt: 'desc' }
-    });
-    res.json({ success: true, data: messages });
-  } catch (error) {
-    logger.error('GET_CLIENT_CONVERSATIONS_ERROR:', error);
-    res.status(500).json({ success: false, message: 'Failed to retrieve client conversations' });
-  }
-};
-
-exports.markClientConversationRead = async (req, res) => {
-  try {
-    const { id } = req.params;
-    const root = await prisma.message.findFirst({ where: { id, threadId: null }, select: { id: true } });
-    if (!root) return res.status(404).json({ success: false, message: 'Conversation not found' });
-    await prisma.message.updateMany({
-      where: { OR: [{ id }, { threadId: id }], sender: 'USER', isRead: false },
-      data: { isRead: true }
-    });
-    res.json({ success: true });
-  } catch (error) {
-    logger.error('MARK_CLIENT_CONVERSATION_READ_ERROR:', error);
-    res.status(500).json({ success: false, message: 'Failed to update conversation' });
-  }
-};
-
-exports.replyToClientConversation = async (req, res) => {
-  try {
-    const { id } = req.params;
-    const content = typeof req.body.content === 'string' ? req.body.content.trim() : '';
-    if (!content || content.length > 10000) {
-      return res.status(400).json({ success: false, message: 'Write a reply of up to 10,000 characters.' });
-    }
-    const root = await prisma.message.findFirst({ where: { id, threadId: null } });
-    if (!root) return res.status(404).json({ success: false, message: 'Conversation not found' });
-    const message = await prisma.message.create({
-      data: { userId: root.userId, threadId: root.id, subject: root.subject, content, sender: 'ADMIN', isRead: false }
-    });
-    notifyUser(root.userId, 'new_client_conversation_reply', {
-      messageId: message.id, threadId: root.id, timestamp: message.createdAt
-    });
-    res.status(201).json({ success: true, data: message });
-  } catch (error) {
-    logger.error('REPLY_TO_CLIENT_CONVERSATION_ERROR:', error);
-    res.status(500).json({ success: false, message: 'Failed to send reply' });
-  }
-};
-
-exports.updateSupportTicket = async (req, res) => {
-  try {
-    const { id } = req.params;
-    const { status, priority } = req.body;
-
-    const allowedStatuses = ['open', 'pending', 'resolved', 'closed'];
-    const allowedPriorities = ['low', 'medium', 'high', 'urgent'];
-    if (status !== undefined && !allowedStatuses.includes(status)) {
-      return res.status(400).json({ success: false, message: 'Choose a valid ticket status.' });
-    }
-    if (priority !== undefined && !allowedPriorities.includes(priority)) {
-      return res.status(400).json({ success: false, message: 'Choose a valid ticket priority.' });
-    }
-    if (status === undefined && priority === undefined) {
-      return res.status(400).json({ success: false, message: 'Provide a status or priority to update.' });
-    }
-
-    const existingTicket = await prisma.supportTicket.findUnique({ where: { id }, select: { id: true } });
-    if (!existingTicket) return res.status(404).json({ success: false, message: 'Ticket not found.' });
-
-    const ticket = await prisma.supportTicket.update({
-      where: { id },
-      data: { ...(status !== undefined ? { status } : {}), ...(priority !== undefined ? { priority } : {}) }
-    });
-
-    notifyUser(ticket.userId, 'support_ticket_updated', {
-      ticketId: ticket.id, status: ticket.status, priority: ticket.priority, updatedAt: ticket.updatedAt
-    });
-    notifyAdmins('support_ticket_updated', { ticketId: ticket.id, status: ticket.status, priority: ticket.priority, updatedAt: ticket.updatedAt });
-
-    res.json({
-      success: true,
-      data: ticket,
-      message: 'Support ticket updated successfully'
-    });
-  } catch (error) {
-    logger.error('UPDATE_SUPPORT_TICKET_ERROR:', error);
-    res.status(500).json({
-      success: false,
-      message: 'Failed to update support ticket'
-    });
-  }
-};
-
-exports.getSupportTicket = async (req, res) => {
-  try {
-    const { id } = req.params;
-    const ticket = await prisma.supportTicket.findUnique({
-      where: { id },
-      include: {
-        user: {
-          select: {
-            id: true,
-            name: true,
-            email: true
-          }
-        },
-        messages: {
-          orderBy: { createdAt: 'asc' }
-        }
-      }
-    });
-
-    if (!ticket) {
-      return res.status(404).json({
-        success: false,
-        message: 'Ticket not found'
-      });
-    }
-
-    res.json({
-      success: true,
-      data: ticket
-    });
-  } catch (error) {
-    logger.error('GET_SUPPORT_TICKET_ERROR:', error);
-    res.status(500).json({
-      success: false,
-      message: 'Failed to retrieve support ticket'
-    });
-  }
-};
-
-exports.addSupportTicketMessage = async (req, res) => {
-  try {
-    const { id } = req.params;
-    const { content } = req.body;
-
-    if (typeof content !== 'string' || !content.trim() || content.length > 10000) {
-      return res.status(400).json({
-        success: false,
-        message: 'Message content is required and must be 10,000 characters or fewer.'
-      });
-    }
-
-    const ticket = await prisma.supportTicket.findUnique({ where: { id }, select: { id: true, userId: true, status: true } });
-    if (!ticket) return res.status(404).json({ success: false, message: 'Ticket not found.' });
-    if (ticket.status === 'closed') return res.status(409).json({ success: false, message: 'This ticket is closed.' });
-
-    const message = await prisma.$transaction(async transaction => {
-      const created = await transaction.supportMessage.create({
-        data: { ticketId: id, senderId: req.user.userId, content: content.trim(), isAdmin: true, isRead: false }
-      });
-      if (ticket.status === 'open' || ticket.status === 'resolved') {
-        await transaction.supportTicket.update({ where: { id }, data: { status: 'pending' } });
-      }
-      return created;
-    });
-
-    // Notify the user of the new support message (in-app only — email removed as part of notification cleanup)
-    try {
-      if (ticket) {
-        notifyUser(ticket.userId, 'new_support_message', {
-          ticketId: id,
-          messageId: message.id,
-          timestamp: message.createdAt
-        });
-        notifyAdmins('support_ticket_updated', { ticketId: id, userId: ticket.userId, timestamp: message.createdAt });
-        // NOTE: support response email removed as part of notification cleanup.
-        // If this needs an email again later, wire it via notify() and the registry.
-      }
-    } catch (err) {
-      logger.error('Error notifying user of support message', err);
-    }
-
-    res.status(201).json({
-      success: true,
-      data: message
-    });
-  } catch (error) {
-    logger.error('ADD_SUPPORT_MESSAGE_ERROR:', error);
-    res.status(500).json({
-      success: false,
-      message: 'Failed to send message'
-    });
   }
 };
 

@@ -26,9 +26,9 @@ import {
   readApiArray,
 } from './utils';
 import type {
-  ClientStats, ClientProject, ClientActivity, BillingItem, MessageItem,
+  ClientStats, ClientProject, ClientActivity, BillingItem, NotificationItem,
   BillingInvoiceItem, BillingReceiptItem, BillingRefundItem,
-  SupportTicket, ResourceItem, CustomDomain, UserData,
+  ResourceItem, CustomDomain, UserData,
   ApiRecord, ClientAssessment, ReviewChatMessage, AnalysisResult, DomainDnsTargets,
 } from './ClientDashboard_types';
 
@@ -51,8 +51,7 @@ export function useClientDashboard(initialTab?: string) {
   const [billingReceipts, setBillingReceipts] = useState<BillingReceiptItem[]>([]);
   const [billingRefunds, setBillingRefunds] = useState<BillingRefundItem[]>([]);
   const [billingUnavailable, setBillingUnavailable] = useState(false);
-  const [messages, setMessages] = useState<MessageItem[]>([]);
-  const [tickets, setTickets] = useState<SupportTicket[]>([]);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [resources, setResources] = useState<ResourceItem[]>([]);
   const [domains, setDomains] = useState<CustomDomain[]>([]);
   const [domainDnsTargets, setDomainDnsTargets] = useState<DomainDnsTargets>({ a: '' });
@@ -146,27 +145,22 @@ export function useClientDashboard(initialTab?: string) {
         }
       };
 
-      const [statsRes, projectsRes, activitiesRes, billingRes, messagesRes, ticketsRes, resourcesRes, domainsRes] = await Promise.all([
-        fetchWithTimeout(apiClient.getClientStats(projectId), 'stats'),
-        fetchWithTimeout(apiClient.getClientProjects(), 'projects'),
+      const statsPromise = fetchWithTimeout(apiClient.getClientStats(projectId), 'stats').then((response) => {
+        return (response || { success: false, stats: null }) as { success: boolean; stats: ClientStats | null };
+      });
+      const supplementalPromise = Promise.all([
+        statsPromise,
         fetchWithTimeout(apiClient.getClientActivities(), 'activities'),
         fetchWithTimeout(apiClient.getClientBilling(), 'billing'),
-        fetchWithTimeout(apiClient.getClientMessages(), 'messages'),
-        fetchWithTimeout(apiClient.getClientSupportTickets(), 'tickets'),
+        fetchWithTimeout(apiClient.getClientNotifications(), 'notifications'),
         fetchWithTimeout(apiClient.getClientResources(), 'resources'),
         fetchWithTimeout(apiClient.getClientDomains(), 'domains', 30000),
       ]);
-
-      const safeStatsRes = (statsRes || { success: false, stats: null }) as { success: boolean; stats: ClientStats | null };
+      const projectsRes = await fetchWithTimeout(apiClient.getClientProjects(), 'projects');
       const safeProjectsRes = (projectsRes || { success: false, data: [] }) as ApiRecord & { success: boolean };
-      const safeActivitiesRes = (activitiesRes || { success: false, data: [] }) as ApiRecord & { success: boolean };
-      const safeBillingRes = (billingRes || { success: false, data: [] }) as ApiRecord & { success: boolean };
-      const safeMessagesRes = (messagesRes || { success: false, messages: [] }) as ApiRecord & { success: boolean };
-      const safeTicketsRes = (ticketsRes || { success: false, data: [] }) as ApiRecord & { success: boolean };
-      const safeResourcesRes = (resourcesRes || { success: false, data: [] }) as ApiRecord & { success: boolean };
-      const safeDomainsRes = (domainsRes || { success: false, domains: [] }) as ApiRecord & { success: boolean };
-
-      if (safeStatsRes.success && safeStatsRes.stats) setStats(safeStatsRes.stats);
+      if (!safeProjectsRes.success) {
+        setFetchError('Your sites and projects could not be loaded. Please check your connection and try again.');
+      }
 
       const projectList = readApiArray<ApiRecord>(safeProjectsRes, ['data', 'projects', 'subscriptions']);
       const mappedProjects = projectList.map(mapApiProjectToClientProject);
@@ -195,36 +189,6 @@ export function useClientDashboard(initialTab?: string) {
         }
       }
 
-      const activityList = readApiArray<ClientActivity>(safeActivitiesRes, ['data', 'activities']);
-      if (safeActivitiesRes.success && activityList) setActivities(activityList);
-
-      const billingList = readApiArray<BillingItem>(safeBillingRes, ['data', 'billing']);
-      setBillingUnavailable(!safeBillingRes.success || !billingList);
-      if (safeBillingRes.success && billingList) setBilling(billingList);
-      const invoiceList = readApiArray<BillingInvoiceItem>(safeBillingRes, ['invoices']);
-      if (safeBillingRes.success && invoiceList) setBillingInvoices(invoiceList);
-      const receiptList = readApiArray<BillingReceiptItem>(safeBillingRes, ['receipts']);
-      if (safeBillingRes.success && receiptList) setBillingReceipts(receiptList);
-      const refundList = readApiArray<BillingRefundItem>(safeBillingRes, ['refunds']);
-      if (safeBillingRes.success && refundList) setBillingRefunds(refundList);
-
-      const messageList = readApiArray<MessageItem>(safeMessagesRes, ['messages', 'data']);
-      if (safeMessagesRes.success && messageList) setMessages(messageList);
-
-      const ticketList = readApiArray<SupportTicket>(safeTicketsRes, ['data', 'tickets']);
-      if (safeTicketsRes.success && ticketList) setTickets(ticketList);
-
-      const resourceList = readApiArray<ResourceItem>(safeResourcesRes, ['data', 'resources']);
-      if (safeResourcesRes.success && resourceList) setResources(resourceList);
-
-      const domainList = readApiArray<CustomDomain>(safeDomainsRes, ['domains', 'data']);
-      if (safeDomainsRes.success && domainList) setDomains(domainList);
-      if (safeDomainsRes.success && safeDomainsRes.dnsTargets && typeof safeDomainsRes.dnsTargets === 'object') {
-        const targets = safeDomainsRes.dnsTargets as DomainDnsTargets;
-        if (typeof targets.a === 'string') setDomainDnsTargets({ a: targets.a });
-      }
-
-
       const userData = localStorage.getItem('sitemendr_client_user') || localStorage.getItem('user');
       if (userData) {
         const parsedUser = JSON.parse(userData);
@@ -248,6 +212,52 @@ export function useClientDashboard(initialTab?: string) {
           });
         }
       }
+
+      // My Sites and the account shell are ready now. The remaining panels load in parallel
+      // without making the client wait on secondary endpoints such as domain status.
+      setLoading(false);
+      void statsPromise.then((response) => {
+        if (response.success && response.stats) setStats(response.stats);
+      });
+
+      const [safeStatsRes, activitiesRes, billingRes, notificationsRes, resourcesRes, domainsRes] = await supplementalPromise;
+      if (!safeStatsRes.success && !safeProjectsRes.success) {
+        setFetchError('Projects and workspace stats could not be loaded. Please check your connection and try again.');
+      }
+
+      const safeActivitiesRes = (activitiesRes || { success: false, data: [] }) as ApiRecord & { success: boolean };
+      const safeBillingRes = (billingRes || { success: false, data: [] }) as ApiRecord & { success: boolean };
+      const safeNotificationsRes = (notificationsRes || { success: false, data: [] }) as ApiRecord & { success: boolean };
+      const safeResourcesRes = (resourcesRes || { success: false, data: [] }) as ApiRecord & { success: boolean };
+      const safeDomainsRes = (domainsRes || { success: false, data: [] }) as ApiRecord & { success: boolean };
+
+      const activityList = readApiArray<ClientActivity>(safeActivitiesRes, ['data', 'activities']);
+      if (safeActivitiesRes.success && activityList) setActivities(activityList);
+
+      const billingList = readApiArray<BillingItem>(safeBillingRes, ['data', 'billing']);
+      setBillingUnavailable(!safeBillingRes.success || !billingList);
+      if (safeBillingRes.success && billingList) setBilling(billingList);
+      const invoiceList = readApiArray<BillingInvoiceItem>(safeBillingRes, ['invoices']);
+      if (safeBillingRes.success && invoiceList) setBillingInvoices(invoiceList);
+      const receiptList = readApiArray<BillingReceiptItem>(safeBillingRes, ['receipts']);
+      if (safeBillingRes.success && receiptList) setBillingReceipts(receiptList);
+      const refundList = readApiArray<BillingRefundItem>(safeBillingRes, ['refunds']);
+      if (safeBillingRes.success && refundList) setBillingRefunds(refundList);
+
+      const notificationList = readApiArray<NotificationItem>(safeNotificationsRes, ['data', 'notifications']);
+      if (safeNotificationsRes.success && notificationList) setNotifications(notificationList);
+
+      const resourceList = readApiArray<ResourceItem>(safeResourcesRes, ['data', 'resources']);
+      if (safeResourcesRes.success && resourceList) setResources(resourceList);
+
+      const domainList = readApiArray<CustomDomain>(safeDomainsRes, ['domains', 'data']);
+      if (safeDomainsRes.success && domainList) setDomains(domainList);
+      if (safeDomainsRes.success && safeDomainsRes.dnsTargets && typeof safeDomainsRes.dnsTargets === 'object') {
+        const targets = safeDomainsRes.dnsTargets as DomainDnsTargets;
+        if (typeof targets.a === 'string') setDomainDnsTargets({ a: targets.a });
+      }
+
+
     } catch (err) {
       console.error('[ClientDashboard] Fetch failed:', err);
       setFetchError('The workspace could not load all account data. Please check your connection and try again.');
@@ -258,18 +268,11 @@ export function useClientDashboard(initialTab?: string) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedProjectId]);
 
-  const refreshSupportData = useCallback(async () => {
-    const [messagesRes, ticketsRes] = await Promise.allSettled([
-      apiClient.getClientMessages(),
-      apiClient.getClientSupportTickets(),
-    ]);
-    if (messagesRes.status === 'fulfilled' && messagesRes.value.success) {
-      const list = readApiArray<MessageItem>(messagesRes.value as ApiRecord, ['messages', 'data']);
-      if (list) setMessages(list);
-    }
-    if (ticketsRes.status === 'fulfilled' && ticketsRes.value.success) {
-      const list = readApiArray<SupportTicket>(ticketsRes.value as ApiRecord, ['data', 'tickets']);
-      if (list) setTickets(list);
+  const refreshNotifications = useCallback(async () => {
+    const notificationsRes = await apiClient.getClientNotifications();
+    if (notificationsRes.success) {
+      const list = readApiArray<NotificationItem>(notificationsRes as ApiRecord, ['data', 'notifications']);
+      if (list) setNotifications(list);
     }
   }, []);
 
@@ -304,14 +307,7 @@ export function useClientDashboard(initialTab?: string) {
       }
     });
 
-    const onSupportTicketUpdate = () => {
-      void refreshSupportData();
-      if (typeof window !== 'undefined') window.dispatchEvent(new Event('sitemendr:support-ticket-update'));
-    };
-    socketRef.current.on('new_support_message', onSupportTicketUpdate);
-    socketRef.current.on('new_client_conversation_reply', () => { void refreshSupportData(); });
-    socketRef.current.on('support_ticket_updated', onSupportTicketUpdate);
-    socketRef.current.on('new_system_message', () => { void refreshSupportData(); });
+    socketRef.current.on('new_system_message', () => { void refreshNotifications(); });
 
     socketRef.current.on('project_request_updated', (data: { request?: ApiRecord }) => {
       if (!data?.request) return;
@@ -372,7 +368,7 @@ export function useClientDashboard(initialTab?: string) {
 
     return () => { socketRef.current?.disconnect(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fetchData, refreshSupportData]);
+  }, [fetchData, refreshNotifications]);
 
   const handleExportCodebase = async (projectId: string) => {
     setExportingId(projectId);
@@ -1046,8 +1042,8 @@ export function useClientDashboard(initialTab?: string) {
     openSidebarGroup, setOpenSidebarGroup,
     mobileRailGroup, setMobileRailGroup,
     // data
-    stats, projects, setProjects, activities, billing, billingInvoices, billingReceipts, billingRefunds, billingUnavailable, messages, tickets, resources, domains, setDomains, domainDnsTargets,
-    loading, user, setUser, fetchError, fetchData, refreshSupportData,
+    stats, projects, setProjects, activities, billing, billingInvoices, billingReceipts, billingRefunds, billingUnavailable, notifications, resources, domains, setDomains, domainDnsTargets,
+    loading, user, setUser, fetchError, fetchData, refreshNotifications,
     // project selection / build journey
     selectedProjectId, setSelectedProjectId,
     activeBuildChapter, setActiveBuildChapter,

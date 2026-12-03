@@ -11,7 +11,6 @@ import {
   Clock3,
   CreditCard,
   FileText,
-  MessageSquare,
   Users,
 } from 'lucide-react';
 import type { DashboardStats, ProjectRequest, Subscription } from './AdminDashboard_types';
@@ -23,6 +22,7 @@ interface AdminOverviewProps {
   attentionQueueUnavailable: boolean;
   loading: boolean;
   onOpenTab: (tab: string) => void;
+  onCreateBuild: () => void;
 }
 
 type AttentionItem = {
@@ -165,7 +165,7 @@ function formatCount(value: number) {
   return new Intl.NumberFormat().format(value);
 }
 
-export default function AdminOverview({ stats, projectRequests, reviewProjects, attentionQueueUnavailable, loading, onOpenTab }: AdminOverviewProps) {
+export default function AdminOverview({ stats, projectRequests, reviewProjects, attentionQueueUnavailable, loading, onOpenTab, onCreateBuild }: AdminOverviewProps) {
   const [queueFilter, setQueueFilter] = useState<'all' | 'team' | 'waiting'>('all');
   const [localDate, setLocalDate] = useState('');
   const attentionItems = useMemo(
@@ -188,6 +188,13 @@ export default function AdminOverview({ stats, projectRequests, reviewProjects, 
     ...stage,
     count: projectRequests.filter((project) => stage.statuses.includes(project.status.toLowerCase())).length,
   }));
+  const namedLifecycleStatuses = new Set(lifecycleStages.flatMap((stage) => stage.statuses));
+  stageCounts.push({
+    label: 'Other / closed',
+    statuses: [],
+    count: projectRequests.filter((project) => !namedLifecycleStatuses.has(project.status.toLowerCase())).length,
+    color: 'bg-white/25',
+  });
   const activeBuildCount = activeProjects.length;
   const recentActivity = [
     ...(stats?.recentLeads || []).slice(0, 4).map((lead) => ({
@@ -241,7 +248,7 @@ export default function AdminOverview({ stats, projectRequests, reviewProjects, 
           <p className="mt-2 max-w-xl text-sm leading-6 text-white/55">See what needs a decision, what is moving, and where the business stands.</p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <button type="button" onClick={() => onOpenTab('project-requests')} className="inline-flex min-h-10 items-center gap-2 bg-ai-blue px-3.5 text-sm font-semibold text-[#07111c] transition hover:bg-sky-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ai-blue">
+          <button type="button" onClick={onCreateBuild} className="inline-flex min-h-10 items-center gap-2 bg-ai-blue px-3.5 text-sm font-semibold text-[#07111c] transition hover:bg-sky-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ai-blue">
             <FileText className="h-4 w-4" aria-hidden="true" /> New build
           </button>
           <button type="button" onClick={() => onOpenTab('users')} className="inline-flex min-h-10 items-center gap-2 border border-white/15 px-3.5 text-sm font-semibold text-white/80 transition hover:border-white/30 hover:bg-white/[0.04] hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/60">
@@ -330,7 +337,7 @@ export default function AdminOverview({ stats, projectRequests, reviewProjects, 
             <span key={stage.label} className={`${stage.color} transition-[width] duration-500`} style={{ width: `${projectRequests.length ? (stage.count / projectRequests.length) * 100 : 0}%` }} />
           ))}
         </div>
-        <div className="mt-4 grid grid-cols-2 gap-x-5 gap-y-4 md:grid-cols-4">
+        <div className="mt-4 grid grid-cols-2 gap-x-5 gap-y-4 md:grid-cols-5">
           {stageCounts.map((stage) => (
             <div key={stage.label} className="flex min-w-0 items-start gap-2.5">
               <span className={`mt-1.5 h-2.5 w-2.5 shrink-0 ${stage.color}`} aria-hidden="true" />
@@ -340,11 +347,10 @@ export default function AdminOverview({ stats, projectRequests, reviewProjects, 
         </div>
       </section>
 
-      <section aria-label="Business snapshot" className="grid grid-cols-2 divide-x divide-white/10 border-y border-white/10 md:grid-cols-4">
+      <section aria-label="Business snapshot" className="grid grid-cols-2 divide-x divide-white/10 border-y border-white/10 md:grid-cols-3">
         {[
           { label: 'Active builds', value: activeBuildCount, note: 'in progress', icon: <FileText className="h-4 w-4" />, color: 'text-sky-200', tab: 'project-requests' },
           { label: 'Waiting on clients', value: waitingCount, note: 'in attention queue', icon: <Clock3 className="h-4 w-4" />, color: 'text-white/55', tab: 'project-requests' },
-          { label: 'Open support', value: stats.support?.openTickets ?? 0, note: 'support tickets', icon: <MessageSquare className="h-4 w-4" />, color: 'text-violet-200', tab: 'tickets' },
           { label: 'Revenue', value: `$${formatCount(stats.revenue?.total || 0)}`, note: `${stats.subscriptions?.active || 0} active sites`, icon: <CreditCard className="h-4 w-4" />, color: 'text-emerald-200', tab: 'subscriptions' },
         ].map((metric) => (
           <button key={metric.label} type="button" onClick={() => onOpenTab(metric.tab)} className="group min-w-0 px-3 py-4 text-left transition hover:bg-white/[0.025] focus-visible:outline focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-ai-blue sm:px-4 sm:py-5">

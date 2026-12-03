@@ -12,7 +12,7 @@ import Image from 'next/image';
 import dynamic from 'next/dynamic';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
-  BarChart3, Rocket, MessageSquare, CreditCard, BookOpen, LifeBuoy, Terminal,
+  BarChart3, Rocket, CreditCard, BookOpen, LifeBuoy, Terminal,
   Zap, Globe, ArrowLeft, ShoppingBag, LogOut, User,
   Bell, Settings, Plus, Menu, X, PanelLeftClose, PanelLeftOpen, Wrench,
 } from 'lucide-react';
@@ -31,8 +31,7 @@ import ClientDomains from './ClientDomains';
 import RepairWorkspace from './RepairWorkspace';
 import { DrillList } from '@/components/ui/DrillShell';
 
-const SupportTickets = dynamic(() => import('../dashboard/SupportTickets'), { ssr: false });
-const MessageViewer = dynamic(() => import('../dashboard/MessageViewer'), { ssr: false });
+const ClientNotifications = dynamic(() => import('../dashboard/ClientNotifications'), { ssr: false });
 const ResourceLibrary = dynamic(() => import('../dashboard/ResourceLibrary'), { ssr: false });
 const AddonMarketplace = dynamic(() => import('../dashboard/AddonMarketplace'), { ssr: false });
 const PageEditor = dynamic(() => import('../dashboard/PageEditor'), { ssr: false });
@@ -86,8 +85,8 @@ export default function ClientDashboard({ onLogout, initialTab }: ClientDashboar
   const {
   activeTab, setActiveTab, isSidebarOpen, setIsSidebarOpen, isSidebarExpanded, setIsSidebarExpanded,
   openSidebarGroup, setOpenSidebarGroup, mobileRailGroup, setMobileRailGroup,
-  stats, projects, activities, billing, billingInvoices, billingReceipts, billingRefunds, billingUnavailable, messages, tickets, resources, domains,
-  loading, user, fetchError, fetchData, refreshSupportData, selectedProjectId, setSelectedProjectId,
+  stats, projects, activities, billing, billingInvoices, billingReceipts, billingRefunds, billingUnavailable, notifications, resources, domains,
+  loading, user, fetchError, fetchData, refreshNotifications, selectedProjectId, setSelectedProjectId,
   setActiveBuildChapter, isAnalyzing, analysisResult, analysisProjectId, analysisError, handleAnalyzeSite, exportingId,
   handleExportCodebase, showAssessmentModal, setShowAssessmentModal, selectedAssessment,
   showProjectRequestModal, setShowProjectRequestModal,
@@ -95,6 +94,12 @@ export default function ClientDashboard({ onLogout, initialTab }: ClientDashboar
   passwordData, setPasswordData, passwordMessage, handleChangePassword,
   handleLogoutAction,
   } = dashboard;
+
+  useEffect(() => {
+    if (activeTab !== 'live-chat') return;
+    setActiveTab('support');
+    window.dispatchEvent(new Event('sitemendr:open-support-chat'));
+  }, [activeTab, setActiveTab]);
 
   useEffect(() => {
   if (!isSidebarOpen) return;
@@ -120,9 +125,7 @@ export default function ClientDashboard({ onLogout, initialTab }: ClientDashboar
   if (urlTab !== activeTab) setActiveTab(urlTab);
   }, [pathname, searchParams, activeTab, setActiveTab]);
 
-  const openTickets = tickets.filter(t => t.status !== 'resolved' && t.status !== 'closed').length;
-  const unreadTicketThreads = tickets.filter(ticket => ticket.messages?.some(message => message.isAdmin && !message.isRead)).length;
-  const unreadMessages = messages.filter(m => (m.sender !== 'USER' && !m.isRead) || m.replies?.some(reply => reply.sender !== 'USER' && !reply.isRead)).length;
+  const unreadNotifications = notifications.filter(notification => !notification.isRead).length;
   const overviewProject = selectedProjectId ? projects.find(p => p.id === selectedProjectId) : projects.find(p => p.isCurrent) || projects[0];
   const liveSites = projects.filter(p => p.recordType === 'project' && ['launched', 'handoff', 'completed'].includes(normalizeBuildStatus(p.status)));
 
@@ -132,7 +135,7 @@ export default function ClientDashboard({ onLogout, initialTab }: ClientDashboar
   ];
   const manageNav: DashboardNavItem[] = [
   { id: 'business', label: 'Merchant', icon: <ShoppingBag className="w-5 h-5" /> },
-  { id: 'support', label: 'Support', icon: <LifeBuoy className="w-5 h-5" />, count: openTickets + unreadMessages + unreadTicketThreads },
+  { id: 'support', label: 'Help', icon: <LifeBuoy className="w-5 h-5" />, count: unreadNotifications },
   { id: 'repair', label: 'Repair', icon: <Wrench className="w-5 h-5" /> },
   ];
   const accountNav: DashboardNavItem[] = [
@@ -144,8 +147,7 @@ export default function ClientDashboard({ onLogout, initialTab }: ClientDashboar
   { id: 'domains', label: 'Domains', icon: <Globe className="w-5 h-5" /> },
   { id: 'ecommerce', label: 'Commerce', icon: <ShoppingBag className="w-5 h-5" /> },
   { id: 'addons', label: 'Add-ons', icon: <Plus className="w-5 h-5" /> },
-  { id: 'messages', label: 'Messages', icon: <MessageSquare className="w-5 h-5" /> },
-  { id: 'tickets', label: 'Tickets', icon: <LifeBuoy className="w-5 h-5" /> },
+  { id: 'notifications', label: 'Notifications', icon: <Bell className="w-5 h-5" /> },
   { id: 'resources', label: 'Resources', icon: <BookOpen className="w-5 h-5" /> },
   { id: 'billing', label: 'Billing', icon: <CreditCard className="w-5 h-5" /> },
   { id: 'settings', label: 'My account', icon: <User className="w-5 h-5" /> },
@@ -167,7 +169,8 @@ export default function ClientDashboard({ onLogout, initialTab }: ClientDashboar
     : currentSite?.canManageSite === false
       ? projects.find(project => project.recordType === 'request' && project.subscriptionId === currentSite.id)
       : undefined;
-  const mySiteView = ((activeTab === 'mysites' ? searchParams.get('view') : null) as RoomView | null) || 'overview';
+  const requestedMySiteView = activeTab === 'mysites' ? searchParams.get('view') : null;
+  const mySiteView = (requestedMySiteView === 'support' ? 'overview' : requestedMySiteView) as RoomView | null || 'overview';
   const openSite = (siteId: string) => {
   const selected = projects.find(project => project.id === siteId);
   const buildRequest = selected?.recordType === 'request'
@@ -210,7 +213,7 @@ export default function ClientDashboard({ onLogout, initialTab }: ClientDashboar
   const navGroups: Record<string, string[]> = {
   mysites: ['mysites', 'projects-hub', 'projects', 'domains', 'editor', 'audit'],
   business: ['business', 'ecommerce', 'addons'],
-  support: ['support', 'messages', 'tickets', 'resources'],
+  support: ['support', 'notifications', 'resources'],
   'settings-hub': ['settings-hub', 'billing', 'settings'],
   };
   const isNavActive = (id: string) => (navGroups[id] || [id]).includes(activeTab);
@@ -220,7 +223,7 @@ export default function ClientDashboard({ onLogout, initialTab }: ClientDashboar
   const drillParent: Record<string, string> = {
   projects: 'mysites', 'projects-hub': 'mysites', audit: 'mysites', editor: 'mysites', domains: 'mysites',
   ecommerce: 'business', addons: 'business',
-  messages: 'support', tickets: 'support', resources: 'support',
+  notifications: 'support', resources: 'support',
   billing: 'settings-hub', settings: 'settings-hub',
   };
   const openTab = (tabId: string) => {
@@ -235,6 +238,9 @@ export default function ClientDashboard({ onLogout, initialTab }: ClientDashboar
   if (tabId === 'dashboard') params.delete('tab');
   else params.set('tab', tabId);
   router.push(`/dashboard${params.toString() ? `?${params.toString()}` : ''}`);
+  };
+  const openLiveChat = () => {
+  window.dispatchEvent(new Event('sitemendr:open-support-chat'));
   };
   const openRepairFromPerformance = (finding: string) => {
   if (!scopedProject || scopedProject.canManageSite === false) return;
@@ -456,9 +462,9 @@ export default function ClientDashboard({ onLogout, initialTab }: ClientDashboar
   <div className="text-right"><p className="text-[10px] font-semibold leading-none text-white/72">{user?.name || 'Account'}</p></div>
   <div className="w-10 h-10 rounded-full bg-white/[0.055] flex items-center justify-center text-white/72 group-hover:bg-white/10 group-hover:text-white transition"><User className="w-5 h-5" /></div>
   </button>
-  <button onClick={() => openTab('messages')} aria-label={unreadMessages ? `Messages, ${unreadMessages} unread` : 'Messages'} className="grid h-11 w-11 place-items-center rounded-xl hover:bg-white/[0.06] transition-all text-white/58 hover:text-white relative">
+  <button onClick={() => openTab('notifications')} aria-label={unreadNotifications ? `Notifications, ${unreadNotifications} unread` : 'Notifications'} className="grid h-11 w-11 place-items-center rounded-xl hover:bg-white/[0.06] transition-all text-white/58 hover:text-white relative">
   <Bell className="w-5 h-5" />
-  {unreadMessages > 0 && <span className="absolute top-2.5 right-2.5 w-2 h-2 bg-ai-blue rounded-full border-2 border-[#0A0C10]"></span>}
+  {unreadNotifications > 0 && <span className="absolute top-2.5 right-2.5 w-2 h-2 bg-ai-blue rounded-full border-2 border-[#0A0C10]"></span>}
   </button>
   <button onClick={() => openTab('settings')} aria-label="Account settings" className="grid h-11 w-11 place-items-center rounded-xl bg-white/[0.06] text-white/72 transition hover:bg-white/10 hover:text-white sm:hidden"><User className="w-5 h-5" /></button>
   </div>
@@ -485,8 +491,7 @@ export default function ClientDashboard({ onLogout, initialTab }: ClientDashboar
   projectsCount={projects.length}
   domains={domains}
   billing={billing}
-  tickets={tickets}
-  unreadMessages={unreadMessages}
+  unreadNotifications={unreadNotifications}
   activities={activities}
   liveSites={liveSites}
   onOpenTab={openTab}
@@ -527,15 +532,13 @@ export default function ClientDashboard({ onLogout, initialTab }: ClientDashboar
 
   {activeTab === 'ecommerce' && (scopedProject ? <div className="animate-fade-in"><EcommerceManager subscriptionId={scopedProject.id} purchasedAddons={scopedProject.purchasedAddons} onBrowseAddons={() => openTab('addons')} /></div> : <ProjectContextPrompt projects={projectContexts} onSelect={setSelectedProjectId} />)}
 
-  {activeTab === 'tickets' && <div className="animate-fade-in"><SupportTickets onRefresh={refreshSupportData} /></div>}
   {activeTab === 'repair' && <div className="animate-fade-in"><RepairWorkspace projects={projects} /></div>}
 
   {activeTab === 'support' && (
   <div className="animate-fade-in w-full min-w-0">
   <DrillList
   items={[
-  { id: 'messages', label: 'Messages', meta: unreadMessages ? `${unreadMessages} unread` : 'No unread messages' },
-  { id: 'tickets', label: 'Tickets', meta: openTickets ? `${openTickets} open` : 'No open tickets' },
+  { id: 'notifications', label: 'Notifications', meta: unreadNotifications ? `${unreadNotifications} unread` : 'No new notifications' },
   { id: 'resources', label: 'Resources', meta: `${resources.length} available` },
   ]}
   onSelect={openTab}
@@ -545,7 +548,7 @@ export default function ClientDashboard({ onLogout, initialTab }: ClientDashboar
 
   {activeTab === 'billing' && <ClientBilling billing={billing} invoices={billingInvoices} receipts={billingReceipts} refunds={billingRefunds} projects={projects} unavailable={billingUnavailable} onRetry={fetchData} onOpenBuildJourney={openBuildJourneyFromBilling} onOpenRepairJourney={openRepairJourneyFromBilling} onOpenPerformance={openPerformanceFromBilling} onOpenAddons={openAddonsFromBilling} />}
 
-  {activeTab === 'addons' && (scopedProject ? <div className="animate-fade-in"><AddonMarketplace subscription={scopedProject} onRequestCustom={() => openTab('tickets')} /></div> : <ProjectContextPrompt projects={projectContexts} onSelect={setSelectedProjectId} />)}
+  {activeTab === 'addons' && (scopedProject ? <div className="animate-fade-in"><AddonMarketplace subscription={scopedProject} onRequestCustom={openLiveChat} /></div> : <ProjectContextPrompt projects={projectContexts} onSelect={setSelectedProjectId} />)}
 
   {activeTab === 'editor' && (
   <div className="animate-fade-in">
@@ -559,13 +562,13 @@ export default function ClientDashboard({ onLogout, initialTab }: ClientDashboar
 
   {activeTab === 'audit' && (
   <div className="animate-fade-in">
-  {scopedProject ? <PerformanceAudit key={scopedProject.id} subscriptionId={scopedProject.id} data={analysisProjectId === scopedProject.id ? analysisResult : savedPerformance?.projectId === scopedProject.id ? savedPerformance.result : null} isRefreshing={isAnalyzing} errorMessage={analysisError?.projectId === scopedProject.id ? analysisError.message : null} actionsLocked={scopedProject.canManageSite === false} disabledReason={scopedProject.canManageSite === false ? 'Performance tools unlock after handoff acceptance and payment closeout.' : !scopedProject.siteUrl ? 'A live deployment is required before this site can be scanned.' : null} onRefresh={scopedProject.canManageSite !== false && scopedProject.siteUrl ? (strategy) => handleAnalyzeSite(scopedProject.id, scopedProject.siteUrl!, strategy) : undefined} onRequestOptimization={() => openTab('tickets')} onRequestRepair={openRepairFromPerformance} /> : <ProjectContextPrompt projects={projectContexts} onSelect={setSelectedProjectId} />}
+  {scopedProject ? <PerformanceAudit key={scopedProject.id} subscriptionId={scopedProject.id} data={analysisProjectId === scopedProject.id ? analysisResult : savedPerformance?.projectId === scopedProject.id ? savedPerformance.result : null} isRefreshing={isAnalyzing} errorMessage={analysisError?.projectId === scopedProject.id ? analysisError.message : null} actionsLocked={scopedProject.canManageSite === false} disabledReason={scopedProject.canManageSite === false ? 'Performance tools unlock after handoff acceptance and payment closeout.' : !scopedProject.siteUrl ? 'A live deployment is required before this site can be scanned.' : null} onRefresh={scopedProject.canManageSite !== false && scopedProject.siteUrl ? (strategy) => handleAnalyzeSite(scopedProject.id, scopedProject.siteUrl!, strategy) : undefined} onRequestOptimization={openLiveChat} onRequestRepair={openRepairFromPerformance} /> : <ProjectContextPrompt projects={projectContexts} onSelect={setSelectedProjectId} />}
   </div>
   )}
 
-  {activeTab === 'messages' && <div className="animate-fade-in"><MessageViewer messages={messages} onRefresh={refreshSupportData} /></div>}
+  {activeTab === 'notifications' && <div className="animate-fade-in"><ClientNotifications notifications={notifications} onRefresh={refreshNotifications} onOpenBilling={() => openTab('billing')} onOpenSupportChat={openLiveChat} /></div>}
 
-  {activeTab === 'resources' && <div className="animate-fade-in"><ResourceLibrary resources={resources} onSupportRequest={() => openTab('tickets')} /></div>}
+  {activeTab === 'resources' && <div className="animate-fade-in"><ResourceLibrary resources={resources} onSupportRequest={openLiveChat} /></div>}
 
   {activeTab === 'settings-hub' && (
   <div className="animate-fade-in w-full min-w-0">

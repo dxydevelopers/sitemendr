@@ -182,14 +182,6 @@ export interface MessageItem {
   read: boolean;
 }
 
-export interface SupportTicket {
-  id: string;
-  subject: string;
-  status: string;
-  priority: string;
-  createdAt: string;
-}
-
 export interface ResourceItem {
   id: string;
   title: string;
@@ -218,6 +210,8 @@ export interface AnalysisResult {
   status: string;
   result?: unknown;
 }
+
+export interface SupportChatAttachment { id: string; name: string; mimeType: string; size: number; url?: string }
 
 class ApiClient {
   private baseURL: string;
@@ -263,7 +257,7 @@ class ApiClient {
         return this.cache[cacheKey].data as T;
       }
     }
-    // Coalesce overlapping GETs, but never serve cached support conversations or tickets.
+    // Coalesce overlapping GETs, but never serve cached support conversations.
     if (isGetRequest && this.pendingRequests.has(cacheKey)) {
       return this.pendingRequests.get(cacheKey) as Promise<T>;
     }
@@ -1000,49 +994,16 @@ class ApiClient {
     return this.request<{ success: boolean; base: string; rates: Record<string, number>; majors: string[]; currencyCount: number; source: string; lastFetchedAt: number | null }>('/currency/rates');
   }
 
-  async getClientMessages() {
-    return this.request<{ success: boolean; messages: Record<string, unknown>[] }>('/client/messages');
+  async getClientNotifications() {
+    return this.request<{ success: boolean; data: Record<string, unknown>[] }>('/client/notifications');
   }
 
-  async replyToClientMessage(id: string, content: string) {
-    return this.request<{ success: boolean; message: Record<string, unknown> }>(`/client/messages/${id}/replies`, {
-      method: 'POST',
-      body: JSON.stringify({ content }),
-    });
-  }
-
-  async sendClientMessage(subject: string, content: string) {
-    return this.request<{ success: boolean; message: Record<string, unknown> }>('/client/messages', {
-      method: 'POST',
-      body: JSON.stringify({ subject, content }),
-    });
+  async markClientNotificationRead(id: string) {
+    return this.request<{ success: boolean; message?: string }>(`/client/notifications/${encodeURIComponent(id)}/read`, { method: 'POST', body: JSON.stringify({}) });
   }
 
   async getClientResources() {
     return this.request<{ success: boolean; resources: unknown[] }>('/client/resources');
-  }
-
-  async getClientSupportTickets(subscriptionId?: string) {
-    const query = subscriptionId ? `?subscriptionId=${subscriptionId}` : '';
-    return this.request<{ success: boolean; data: Record<string, unknown>[] }>(`/support/tickets${query}`);
-  }
-
-  async getClientSupportTicket(id: string) {
-    return this.request<{ success: boolean; data: Record<string, unknown>; message?: string }>(`/support/tickets/${id}`);
-  }
-
-  async createSupportTicket(ticketData: Record<string, unknown>) {
-    return this.request<{ success: boolean; data: { ticket: Record<string, unknown>; aiResponse?: string } }>('/support/tickets', {
-      method: 'POST',
-      body: JSON.stringify(ticketData),
-    });
-  }
-
-  async addSupportMessage(id: string, content: string) {
-    return this.request<{ success: boolean; data: Record<string, unknown> }>(`/support/tickets/${id}/messages`, {
-      method: 'POST',
-      body: JSON.stringify({ content }),
-    });
   }
 
   async getClientDomains() {
@@ -1192,11 +1153,56 @@ class ApiClient {
   }
 
   // Support Chat API
-  async createSupportChatSession() {
+  async getSupportChatPrompts() {
+    return this.request<{ success: boolean; data?: { prompts: Array<{ id: string; label: string; enabled: boolean; order: number; destination: string; followUps: Array<{ id: string; label: string; enabled: boolean; order: number; action: string }> }> }; message?: string }>('/support/live-chat/prompts');
+  }
+
+  async getAdminSupportChatPrompts() {
+    return this.request<{ success: boolean; data?: { prompts: Array<{ id: string; label: string; enabled: boolean; order: number; destination: string; followUps: Array<{ id: string; label: string; enabled: boolean; order: number; action: string }> }> }; message?: string }>('/admin/support-chat/prompts');
+  }
+
+  async getAdminSupportChatKnowledge() {
+    return this.request<{ success: boolean; data?: { articles: Array<{ id: string; title: string; category: string; keywords: string[]; enabled: boolean; order: number; content: string }> }; message?: string }>('/admin/support-chat/knowledge');
+  }
+
+  async updateAdminSupportChatKnowledge(data: unknown) {
+    return this.request<{ success: boolean; data?: { articles: Array<{ id: string; title: string; category: string; keywords: string[]; enabled: boolean; order: number; content: string }> }; message?: string }>('/admin/support-chat/knowledge', { method: 'PUT', body: JSON.stringify({ data }) });
+  }
+
+  async updateAdminSupportChatPrompts(data: unknown) {
+    return this.request<{ success: boolean; data?: unknown; message?: string }>('/admin/support-chat/prompts', { method: 'PUT', body: JSON.stringify({ data }) });
+  }
+
+  async createSupportChatSession(newConversation = false) {
     return this.request<{ success: boolean; data: { chatId: string; chatToken: string }; message?: string }>('/support/live-chat/session', {
       method: 'POST',
-      body: JSON.stringify({}),
+      body: JSON.stringify({ newConversation }),
     });
+  }
+
+  async exchangeGuestSupportChatAccess(chatId: string, accessToken: string) {
+    return this.request<{ success: boolean; data?: { chatId: string; chatToken: string; status: string }; message?: string }>('/support/live-chat/guest-access', {
+      method: 'POST',
+      body: JSON.stringify({ chatId, accessToken }),
+    });
+  }
+
+  async getSupportChatHistory() {
+    return this.request<{ success: boolean; data?: Array<{ chatId: string; type: string; status: string; createdAt: string; updatedAt: string; chatToken: string; messages: Array<{ id: string; text: string; sender: string; timestamp: string; attachments?: SupportChatAttachment[] }> }>; message?: string }>('/support/live-chat/history');
+  }
+
+  async uploadSupportChatAttachment(chatId: string, chatToken: string, file: File) {
+    const form = new FormData();
+    form.append('file', file);
+    const authToken = typeof window !== 'undefined' ? localStorage.getItem('sitemendr_auth_token') || localStorage.getItem('token') : null;
+    const response = await fetch(`${this.baseURL}/api/support/live-chat/${encodeURIComponent(chatId)}/attachments`, {
+      method: 'POST',
+      headers: { 'x-support-chat-token': chatToken, ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}) },
+      body: form,
+    });
+    const result = await response.json();
+    if (!response.ok || !result.success) throw new Error(result.message || 'The attachment could not be uploaded.');
+    return result as { success: boolean; data: SupportChatAttachment };
   }
 
   async chatWithSupport(message: string, history: Array<{ sender: string; text: string }> = [], chatId?: string, chatToken?: string) {
@@ -1374,11 +1380,6 @@ class ApiClient {
     });
   }
 
-  async getAdminSupportTickets(params: Record<string, string> = {}) {
-    const query = new URLSearchParams(params).toString();
-    return this.request<{ success: boolean; data: Record<string, unknown>[] }>(`/admin/support${query ? `?${query}` : ''}`);
-  }
-
   async getAdminResources() {
     return this.request<{ success: boolean; data: Array<{ id: string; title: string; description: string; content?: string | null; type: string; url?: string | null; isPublished: boolean }>; message?: string }>('/admin/resources');
   }
@@ -1397,43 +1398,6 @@ class ApiClient {
 
   async deleteAdminResource(id: string) {
     return this.request<{ success: boolean; message?: string }>(`/admin/resources/${id}`, { method: 'DELETE' });
-  }
-
-  async getAdminClientConversations() {
-    return this.request<{ success: boolean; data: Record<string, unknown>[] }>('/admin/messages');
-  }
-
-  async replyToAdminClientConversation(id: string, content: string) {
-    return this.request<{ success: boolean; data: Record<string, unknown> }>(`/admin/messages/${id}/replies`, {
-      method: 'POST',
-      body: JSON.stringify({ content }),
-    });
-  }
-
-  async markAdminClientConversationRead(id: string) {
-    return this.request<{ success: boolean }>(`/admin/messages/${id}/read`, { method: 'POST', body: JSON.stringify({}) });
-  }
-
-  async getAdminSupportTicket(id: string) {
-    return this.request<{ success: boolean; data: Record<string, unknown> }>(`/admin/support/${id}`);
-  }
-
-  async markAdminSupportTicketRead(id: string) {
-    return this.request<{ success: boolean }>(`/admin/support/${id}/read`, { method: 'POST', body: JSON.stringify({}) });
-  }
-
-  async updateSupportTicket(id: string, data: Record<string, unknown>) {
-    return this.request<{ success: boolean; message?: string }>(`/admin/support/${id}`, {
-      method: 'PUT',
-      body: JSON.stringify(data),
-    });
-  }
-
-  async addAdminSupportMessage(id: string, content: string) {
-    return this.request<{ success: boolean; data: Record<string, unknown>; message?: string }>(`/admin/support/${id}/messages`, {
-      method: 'POST',
-      body: JSON.stringify({ content }),
-    });
   }
 
   async getAdminComments(status?: string) {
@@ -1480,8 +1444,13 @@ class ApiClient {
     });
   }
 
-  async getAdminUsers() {
-    return this.request<{ success: boolean; data: User[] }>('/admin/users');
+  async getAdminUsers(search?: string) {
+    const query = search ? `?search=${encodeURIComponent(search)}` : '';
+    return this.request<{ success: boolean; data: User[]; message?: string }>(`/admin/users${query}`);
+  }
+
+  async getAdminUserDetails(id: string) {
+    return this.request<{ success: boolean; data: User; message?: string }>(`/admin/users/${id}`);
   }
 
   async deleteUser(id: string) {

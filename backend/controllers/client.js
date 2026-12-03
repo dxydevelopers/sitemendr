@@ -1823,13 +1823,8 @@ exports.getActivities = async (req, res) => {
   try {
     const userId = req.user.userId;
 
-    const [payments, tickets, domains] = await Promise.all([
+    const [payments, domains] = await Promise.all([
       prisma.payment.findMany({
-        where: { userId },
-        orderBy: { createdAt: 'desc' },
-        take: 3
-      }),
-      prisma.supportTicket.findMany({
         where: { userId },
         orderBy: { createdAt: 'desc' },
         take: 3
@@ -1849,14 +1844,6 @@ exports.getActivities = async (req, res) => {
         date: p.createdAt,
         desc: p.description,
         type: 'payment'
-      })),
-      ...tickets.map(t => ({
-        id: t.id,
-        title: 'Support Ticket: ' + t.subject,
-        time: new Date(t.createdAt).toLocaleTimeString(),
-        date: t.createdAt,
-        desc: 'Status updated to ' + t.status.toUpperCase(),
-        type: 'file'
       })),
       ...domains.map(d => ({
         id: d.id,
@@ -1996,162 +1983,32 @@ exports.getBilling = async (req, res) => {
   }
 };
 
-// Get client messages
-exports.getMessages = async (req, res) => {
+// Get system notifications (for example, billing reminders) for this client.
+exports.getNotifications = async (req, res) => {
   try {
-    const userId = req.user.userId;
-
-    const messages = await prisma.message.findMany({
-      where: { userId, threadId: null },
-      include: { replies: { orderBy: { createdAt: 'asc' } } },
+    const notifications = await prisma.message.findMany({
+      where: { userId: req.user.userId, threadId: null, sender: { notIn: ['USER', 'ADMIN'] } },
       orderBy: { createdAt: 'desc' }
     });
-
-    res.json({
-      success: true,
-      messages
-    });
+    res.json({ success: true, data: notifications });
   } catch (error) {
-    logger.error('Failed to get client messages', {
-      errorCode: 'GET_MESSAGES_ERROR',
-      error: error.message
-    });
-    res.status(500).json({
-      success: false,
-      message: 'Failed to retrieve messages'
-    });
+    logger.error('Failed to get client notifications', { errorCode: 'GET_NOTIFICATIONS_ERROR', error: error.message });
+    res.status(500).json({ success: false, message: 'Failed to retrieve notifications' });
   }
 };
 
-// Send a client message (to system/admin)
-exports.sendMessage = async (req, res) => {
+exports.markNotificationRead = async (req, res) => {
   try {
-    const userId = req.user.userId;
-    const subject = typeof req.body.subject === 'string' ? req.body.subject.trim() : '';
-    const content = typeof req.body.content === 'string' ? req.body.content.trim() : '';
-
-    if (!subject || !content || subject.length > 180 || content.length > 10000) {
-      return res.status(400).json({ success: false, message: 'Add a subject and message (up to 10,000 characters).' });
-    }
-
-    const message = await prisma.message.create({
-      data: {
-        userId,
-        subject,
-        content,
-        sender: 'USER',
-        isRead: false
-      }
+    const notification = await prisma.message.findFirst({
+      where: { id: req.params.id, userId: req.user.userId, threadId: null, sender: { notIn: ['USER', 'ADMIN'] } },
+      select: { id: true }
     });
-
-    // Notify admins of new client message
-    notifyAdmins('new_client_message', {
-      messageId: message.id,
-      userId,
-      subject,
-      timestamp: message.createdAt
-    });
-
-    res.json({
-      success: true,
-      message
-    });
-  } catch (error) {
-    logger.error('Failed to send client message', {
-      errorCode: 'SEND_MESSAGE_ERROR',
-      error: error.message
-    });
-    res.status(500).json({
-      success: false,
-      message: 'Failed to transmit message'
-    });
-  }
-};
-
-exports.replyToMessage = async (req, res) => {
-  try {
-    const userId = req.user.userId;
-    const { id } = req.params;
-    const content = typeof req.body.content === 'string' ? req.body.content.trim() : '';
-    if (!content || content.length > 10000) {
-      return res.status(400).json({ success: false, message: 'Write a reply of up to 10,000 characters.' });
-    }
-
-    const parent = await prisma.message.findFirst({ where: { id, userId, threadId: null } });
-    if (!parent) return res.status(404).json({ success: false, message: 'Conversation not found.' });
-
-    const reply = await prisma.message.create({
-      data: { userId, threadId: parent.id, subject: parent.subject, content, sender: 'USER', isRead: false }
-    });
-    notifyAdmins('new_client_message', {
-      messageId: reply.id, threadId: parent.id, userId, subject: parent.subject, timestamp: reply.createdAt
-    });
-    res.status(201).json({ success: true, message: reply });
-  } catch (error) {
-    logger.error('Failed to reply to client conversation', { error: error.message });
-    res.status(500).json({ success: false, message: 'Failed to send reply' });
-  }
-};
-
-// Mark message as read
-exports.markMessageRead = async (req, res) => {
-  try {
-    const { id } = req.params;
-    const userId = req.user.userId;
-
-    const message = await prisma.message.findFirst({ where: { id, userId, threadId: null } });
-    if (!message) return res.status(404).json({ success: false, message: 'Conversation not found' });
-
-    await prisma.message.updateMany({
-      where: { OR: [{ id }, { threadId: id }], userId, sender: { not: 'USER' } },
-      data: { isRead: true }
-    });
-
+    if (!notification) return res.status(404).json({ success: false, message: 'Notification not found.' });
+    await prisma.message.update({ where: { id: notification.id }, data: { isRead: true } });
     res.json({ success: true });
   } catch (error) {
-    logger.error('Failed to mark message as read', { error: error.message });
-    res.status(500).json({ success: false, message: 'Internal server error' });
-  }
-};
-
-// Update a client message
-exports.updateMessage = async (req, res) => {
-  try {
-    const { id } = req.params;
-    const { subject, content } = req.body;
-    const userId = req.user.userId;
-
-    const message = await prisma.message.findFirst({
-      where: { id, userId, threadId: null },
-      include: { replies: { select: { id: true }, take: 1 } }
-    });
-
-    if (!message) {
-      return res.status(404).json({ success: false, message: 'Message not found' });
-    }
-
-    if (message.sender !== 'USER' || message.threadId) {
-      return res.status(403).json({ success: false, message: 'Cannot edit system messages' });
-    }
-    if (message.replies.length) {
-      return res.status(409).json({ success: false, message: 'This conversation has started. Its original message can no longer be edited.' });
-    }
-
-    const cleanSubject = typeof subject === 'string' ? subject.trim() : message.subject;
-    const cleanContent = typeof content === 'string' ? content.trim() : message.content;
-    if (!cleanSubject || cleanSubject.length > 180 || !cleanContent || cleanContent.length > 10000) {
-      return res.status(400).json({ success: false, message: 'Add a subject and message within the allowed length.' });
-    }
-
-    const updatedMessage = await prisma.message.update({
-      where: { id },
-      data: { subject: cleanSubject, content: cleanContent }
-    });
-
-    res.json({ success: true, message: updatedMessage });
-  } catch (error) {
-    logger.error('Failed to update message', { error: error.message });
-    res.status(500).json({ success: false, message: 'Internal server error' });
+    logger.error('Failed to mark client notification read', { error: error.message });
+    res.status(500).json({ success: false, message: 'Could not update notification.' });
   }
 };
 

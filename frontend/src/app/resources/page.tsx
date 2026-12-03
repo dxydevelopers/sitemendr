@@ -190,7 +190,7 @@ export default function ResourcesPage() {
             <MonitorCheck className="h-8 w-8 text-expert-green" />
             <h2 className="mt-6 text-3xl font-bold leading-tight sm:text-4xl">How resources move into the workspace</h2>
             <p className="mt-5 text-base leading-8 text-white/64">
-              Public resources help someone prepare. Private resources are attached to the account, project, store, support ticket, or billing record so the work remains traceable.
+              Public resources help someone prepare. Private resources are attached to the account, project, store, or billing record so the work remains traceable.
             </p>
           </div>
           <div className="border-y border-white/14 py-3">
@@ -217,7 +217,7 @@ export default function ResourcesPage() {
             {[
               ['Client resources', 'Project-specific guides, access notes, files, handoff material and approved documents.'],
               ['Commerce planning', 'Guidance for discussing product setup, store requirements, payment, fulfillment, and customer support. The managed dropshipping and seller payout systems are not available yet.'],
-              ['Support resources', 'Ticket history, troubleshooting notes, maintenance reports and recurring care references.'],
+              ['Support resources', 'Repair guidance, troubleshooting notes, maintenance reports and recurring care references.'],
               ['Community resources', 'Learning material, member updates, events, opportunities and tier-based access.'],
             ].map(([title, text]) => (
               <div key={title} className="flex gap-4 border-b border-white/10 py-5 last:border-b-0">

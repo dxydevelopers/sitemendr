@@ -122,7 +122,7 @@ const megaMenus: MegaMenu[] = [
         title: 'Support',
         links: [
           { name: 'Support Center', href: '/help', icon: Headphones, description: 'Help articles and support.', accent: 'text-tech-purple' },
-          { name: 'Support Tickets', href: '/dashboard?tab=support', icon: MessageSquare, description: 'Dashboard support requests.', accent: 'text-expert-green' },
+          { name: 'Live Chat', href: '/dashboard?tab=live-chat', icon: MessageSquare, description: 'Chat with the Sitemendr support team.', accent: 'text-expert-green' },
           { name: 'Resources', href: '/dashboard?tab=resources', icon: BookOpen, description: 'Client resources.', accent: 'text-ai-blue' },
           { name: 'Account Settings', href: '/dashboard?tab=settings', icon: Settings, description: 'Profile and account controls.', accent: 'text-white/64' },
         ],

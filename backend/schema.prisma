@@ -832,11 +832,21 @@ model ChatSession {
   type      String        @default("technical")
   status    String        @default("waiting")
   userId    String?
+  guestName  String?
+  guestEmail String?
+  guestPhone String?
+  lastClientMessageAt DateTime?
+  lastAdminReadAt DateTime?
+  assignedAdminId String?
+  assignedAdminName String?
   createdAt DateTime      @default(now())
   updatedAt DateTime      @updatedAt
   messages  ChatMessage[]
+  guestAccessTokens GuestChatAccessToken[]
+  attachments ChatAttachment[]
 
   @@index([status, updatedAt])
+  @@index([status, lastClientMessageAt])
 }
 
 model ChatMessage {
@@ -846,8 +856,36 @@ model ChatMessage {
   text      String
   sender    String
   timestamp DateTime    @default(now())
+  attachments ChatAttachment[]
 
   @@index([sessionId, timestamp])
+}
+
+model GuestChatAccessToken {
+  id        String      @id @default(uuid())
+  sessionId String
+  session   ChatSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  tokenHash String      @unique
+  expiresAt DateTime
+  createdAt DateTime    @default(now())
+
+  @@index([sessionId, expiresAt])
+}
+
+model ChatAttachment {
+  id           String      @id @default(uuid())
+  sessionId    String
+  session      ChatSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  messageId    String?
+  message      ChatMessage? @relation(fields: [messageId], references: [id], onDelete: SetNull)
+  storedName   String      @unique
+  originalName String
+  mimeType     String
+  size         Int
+  createdAt    DateTime    @default(now())
+
+  @@index([sessionId, createdAt])
+  @@index([messageId])
 }
 
 model Product {

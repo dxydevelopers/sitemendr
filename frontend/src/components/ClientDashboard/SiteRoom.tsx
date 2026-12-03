@@ -38,9 +38,8 @@ import { normalizeBuildStatus } from './utils';
 import ClientBuildJourney from './ClientBuildJourney';
 
 const PerformanceAudit = dynamic(() => import('../dashboard/PerformanceAudit'), { ssr: false });
-const SupportTickets = dynamic(() => import('../dashboard/SupportTickets'), { ssr: false });
 
-export type RoomView = 'overview' | 'build' | 'domain' | 'addons' | 'billing' | 'performance' | 'support';
+export type RoomView = 'overview' | 'build' | 'domain' | 'addons' | 'billing' | 'performance';
 
 const ROOM_TABS: { id: RoomView; label: string }[] = [
   { id: 'overview', label: 'Overview' },
@@ -49,7 +48,6 @@ const ROOM_TABS: { id: RoomView; label: string }[] = [
   { id: 'addons', label: 'Add-ons' },
   { id: 'billing', label: 'Billing' },
   { id: 'performance', label: 'Performance' },
-  { id: 'support', label: 'Support' },
 ];
 const DEVELOPMENT_TABS: { id: RoomView; label: string }[] = ROOM_TABS.filter(tab => ['overview', 'build', 'domain'].includes(tab.id));
 
@@ -226,7 +224,7 @@ export default function SiteRoom({
 
   {!siteIsReadOnly && <button
   type="button"
-  onClick={() => onChangeView('support')}
+  onClick={() => window.dispatchEvent(new Event('sitemendr:open-support-chat'))}
   className="inline-flex items-center gap-2 self-start bg-ai-blue px-5 py-2.5 text-[10px] font-semibold text-white transition hover:bg-white hover:text-black sm:self-auto"
   >
   <LifeBuoy className="h-4 w-4" /> Request a fix
@@ -259,7 +257,7 @@ export default function SiteRoom({
   )}
 
   {!siteIsReadOnly && visibleView === 'addons' && (
-  <AddonMarketplace subscription={site} onRequestCustom={() => onChangeView('support')} />
+  <AddonMarketplace subscription={site} onRequestCustom={() => window.dispatchEvent(new Event('sitemendr:open-support-chat'))} />
   )}
 
   {!siteIsReadOnly && visibleView === 'billing' && <SiteBilling site={site} billing={siteBilling} invoices={siteInvoices} receipts={siteReceipts} refunds={siteRefunds} unavailable={billingUnavailable} onRefreshBilling={dashboard.fetchData} onOpenBuildJourney={onOpenBuildJourney} onOpenRepairJourney={onOpenRepairJourney} onOpenPerformance={onOpenPerformance} onOpenAddons={() => onChangeView('addons')} />}
@@ -275,11 +273,10 @@ export default function SiteRoom({
   onRefresh={(strategy) => {
   if (site.siteUrl) handleAnalyzeSite(site.id, site.siteUrl, strategy);
   }}
-  onRequestOptimization={() => onChangeView('support')}
+  onRequestOptimization={() => window.dispatchEvent(new Event('sitemendr:open-support-chat'))}
   />
   )}
 
-  {!siteIsReadOnly && visibleView === 'support' && <SupportTickets subscriptionId={site.id} onRefresh={dashboard.refreshSupportData} />}
   </div>
   </>
   </div>
