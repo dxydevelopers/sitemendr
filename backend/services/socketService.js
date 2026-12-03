@@ -9,6 +9,12 @@ const { sendEmail } = require('../config/email');
 
 const SUPPORT_CHAT_TOKEN_SCOPE = 'sitemendr_support_chat';
 const SUPPORT_CHAT_TYPES = new Set(['general', 'technical', 'billing', 'sales']);
+const SUPPORT_SESSION_PAGE_SIZE = 30;
+const ADMIN_SUPPORT_SESSION_SELECT = {
+  id: true, externalId: true, userId: true, guestName: true, guestEmail: true, guestPhone: true,
+  type: true, status: true, updatedAt: true, lastClientMessageAt: true, lastAdminReadAt: true,
+  messages: { take: 1, orderBy: { timestamp: 'desc' }, select: { text: true } }
+};
 const normalizeOrigin = value => typeof value === 'string' ? value.replace(/\/$/, '') : value;
 const serializeAttachment = attachment => ({
   id: attachment.id,
@@ -17,6 +23,62 @@ const serializeAttachment = attachment => ({
   size: attachment.size,
   url: `/api/support/live-chat/attachments/${encodeURIComponent(attachment.id)}?token=${encodeURIComponent(jwt.sign({ scope: 'sitemendr_support_attachment', attachmentId: attachment.id }, process.env.JWT_SECRET, { expiresIn: '15m' }))}`
 });
+
+const getAdminSupportSessionPage = async (view, cursor) => {
+  const statuses = view === 'history' ? ['closed', 'inactive'] : ['waiting', 'active'];
+  const cursorDate = cursor?.updatedAt ? new Date(cursor.updatedAt) : null;
+  const afterCursor = cursorDate && !Number.isNaN(cursorDate.getTime()) && typeof cursor.id === 'string'
+    ? { OR: [{ updatedAt: { lt: cursorDate } }, { updatedAt: cursorDate, id: { lt: cursor.id } }] }
+    : {};
+  const rows = await withTimeout(prisma.chatSession.findMany({
+    where: { status: { in: statuses }, ...afterCursor },
+    orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
+    take: SUPPORT_SESSION_PAGE_SIZE + 1,
+    select: ADMIN_SUPPORT_SESSION_SELECT
+  }), 5000, 'Timeout fetching support sessions');
+  const hasMore = rows.length > SUPPORT_SESSION_PAGE_SIZE;
+  const sessions = rows.slice(0, SUPPORT_SESSION_PAGE_SIZE);
+  const lastSession = sessions[sessions.length - 1];
+  const nextCursor = hasMore && lastSession ? { updatedAt: lastSession.updatedAt.toISOString(), id: lastSession.id } : null;
+  if (!sessions.length) return { sessions: [], hasMore: false, nextCursor: null };
+
+  const assignments = await prisma.$queryRaw`SELECT "externalId", "assignedAdminId", "assignedAdminName" FROM "ChatSession" WHERE "externalId" IN (${Prisma.join(sessions.map(session => session.externalId))})`;
+  const assignmentsByChat = new Map(assignments.map(assignment => [assignment.externalId, assignment]));
+  const userIds = [...new Set(sessions.map(session => session.userId).filter(Boolean))];
+  const users = userIds.length
+    ? await prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, name: true, email: true, phone: true } })
+    : [];
+  const usersById = new Map(users.map(account => [account.id, account]));
+  const subscriptions = userIds.length ? await prisma.subscription.findMany({
+    where: { userId: { in: userIds } },
+    orderBy: { updatedAt: 'desc' },
+    select: { id: true, userId: true, siteName: true, customName: true, domain: true, status: true }
+  }) : [];
+  const sitesByUser = new Map();
+  for (const site of subscriptions) {
+    const clientSites = sitesByUser.get(site.userId) || [];
+    if (clientSites.length < 8) clientSites.push({ id: site.id, name: site.customName || site.siteName || site.domain || 'Website', domain: site.domain, status: site.status });
+    sitesByUser.set(site.userId, clientSites);
+  }
+
+  return {
+    hasMore,
+    nextCursor,
+    sessions: sessions.map(session => ({
+      chatId: session.externalId,
+      type: session.type,
+      status: session.status,
+      timestamp: session.updatedAt,
+      hasUnread: Boolean(session.lastClientMessageAt && (!session.lastAdminReadAt || session.lastClientMessageAt > session.lastAdminReadAt)),
+      assignedAdminId: assignmentsByChat.get(session.externalId)?.assignedAdminId || null,
+      assignedAdminName: assignmentsByChat.get(session.externalId)?.assignedAdminName || null,
+      contact: session.userId && usersById.has(session.userId)
+        ? { name: usersById.get(session.userId).name, email: usersById.get(session.userId).email, phone: usersById.get(session.userId).phone || '', authenticated: true, sites: sitesByUser.get(session.userId) || [] }
+        : { name: session.guestName || '', email: session.guestEmail || '', phone: session.guestPhone || '', authenticated: false, sites: [] },
+      lastMessage: session.messages[0]?.text
+    }))
+  };
+};
 
 let io;
 const typingTimers = new Map();
@@ -422,52 +484,38 @@ const initSocket = server => {
         socket.data.isAdmin = true;
         socket.join('admin_room');
         void broadcastSupportAvailability();
-        const selectSession = {
-          externalId: true, userId: true, guestName: true, guestEmail: true, guestPhone: true,
-          type: true, status: true, updatedAt: true, lastClientMessageAt: true, lastAdminReadAt: true,
-          messages: { take: 1, orderBy: { timestamp: 'desc' }, select: { text: true } }
-        };
-        const sessions = await withTimeout(Promise.all([
-          prisma.chatSession.findMany({ where: { status: { in: ['waiting', 'active'] } }, orderBy: { updatedAt: 'desc' }, take: 50, select: selectSession }),
-          prisma.chatSession.findMany({ where: { status: { in: ['closed', 'inactive'] } }, orderBy: { updatedAt: 'desc' }, take: 25, select: selectSession })
-        ]).then(([active, closed]) => [...active, ...closed]), 5000, 'Timeout fetching support sessions');
+        const [openPage, historyPage] = await Promise.all([
+          getAdminSupportSessionPage('inbox', null),
+          getAdminSupportSessionPage('history', null)
+        ]);
         const supportAgents = await prisma.user.findMany({ where: { role: 'admin', banned: false }, orderBy: { name: 'asc' }, select: { id: true, name: true } });
         socket.emit('support_agents', supportAgents);
-        const assignments = sessions.length ? await prisma.$queryRaw`SELECT "externalId", "assignedAdminId", "assignedAdminName" FROM "ChatSession" WHERE "externalId" IN (${Prisma.join(sessions.map(session => session.externalId))})` : [];
-        const assignmentsByChat = new Map(assignments.map(assignment => [assignment.externalId, assignment]));
-        const userIds = [...new Set(sessions.map(session => session.userId).filter(Boolean))];
-        const users = userIds.length
-          ? await prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, name: true, email: true, phone: true } })
-          : [];
-        const usersById = new Map(users.map(account => [account.id, account]));
-        const subscriptions = userIds.length ? await prisma.subscription.findMany({
-          where: { userId: { in: userIds } },
-          orderBy: { updatedAt: 'desc' },
-          select: { id: true, userId: true, siteName: true, customName: true, domain: true, status: true }
-        }) : [];
-        const sitesByUser = new Map();
-        for (const site of subscriptions) {
-          const clientSites = sitesByUser.get(site.userId) || [];
-          if (clientSites.length < 8) clientSites.push({ id: site.id, name: site.customName || site.siteName || site.domain || 'Website', domain: site.domain, status: site.status });
-          sitesByUser.set(site.userId, clientSites);
-        }
-        socket.emit('active_sessions', sessions.map(session => ({
-          chatId: session.externalId,
-          type: session.type,
-          status: session.status,
-          timestamp: session.updatedAt,
-          hasUnread: Boolean(session.lastClientMessageAt && (!session.lastAdminReadAt || session.lastClientMessageAt > session.lastAdminReadAt)),
-          assignedAdminId: assignmentsByChat.get(session.externalId)?.assignedAdminId || null,
-          assignedAdminName: assignmentsByChat.get(session.externalId)?.assignedAdminName || null,
-          contact: session.userId && usersById.has(session.userId)
-            ? { name: usersById.get(session.userId).name, email: usersById.get(session.userId).email, phone: usersById.get(session.userId).phone || '', authenticated: true, sites: sitesByUser.get(session.userId) || [] }
-            : { name: session.guestName || '', email: session.guestEmail || '', phone: session.guestPhone || '', authenticated: false, sites: [] },
-          lastMessage: session.messages[0]?.text
-        })));
+        socket.emit('active_sessions', [...openPage.sessions, ...historyPage.sessions]);
+        socket.emit('support_session_page_info', {
+          inbox: { hasMore: openPage.hasMore, nextCursor: openPage.nextCursor },
+          history: { hasMore: historyPage.hasMore, nextCursor: historyPage.nextCursor }
+        });
         respond({ success: true });
       } catch (error) {
         logger.warn('Could not initialize socket admin session', { socketId: socket.id, errorCode: error.code || 'SOCKET_ADMIN_AUTH_ERROR' });
         respond({ success: false, message: 'Admin support could not be loaded.' });
+      }
+    });
+
+    socket.on('load_support_sessions', async (data, acknowledge) => {
+      const respond = typeof acknowledge === 'function' ? acknowledge : () => {};
+      if (!socket.data.isAdmin || !isDbConnected()) return respond({ success: false, message: 'Admin support access is required.' });
+      const view = data?.view;
+      const cursor = data?.cursor && typeof data.cursor === 'object' ? data.cursor : null;
+      if (!['inbox', 'history'].includes(view) || (cursor && (typeof cursor.id !== 'string' || cursor.id.length > 64 || typeof cursor.updatedAt !== 'string' || cursor.updatedAt.length > 40 || Number.isNaN(Date.parse(cursor.updatedAt))))) {
+        return respond({ success: false, message: 'That conversation page is invalid.' });
+      }
+      try {
+        const page = await getAdminSupportSessionPage(view, cursor || null);
+        respond({ success: true, ...page });
+      } catch (error) {
+        logger.warn('Could not load another live support page', { errorCode: error.code || 'SUPPORT_PAGE_LOAD_ERROR', view });
+        respond({ success: false, message: 'More conversations could not be loaded. Try again.' });
       }
     });
 

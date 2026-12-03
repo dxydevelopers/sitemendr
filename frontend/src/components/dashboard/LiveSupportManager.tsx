@@ -1,7 +1,7 @@
 ﻿import React, { useState, useEffect, useRef } from 'react';
 import Image from 'next/image';
 import { io, Socket } from 'socket.io-client';
-import { ArrowLeft, BookOpen, CheckCircle2, CircleUserRound, Clock3, Info, Mail, MessageSquare, Paperclip, Phone, Search, Send, ShieldCheck, User, Wifi, WifiOff, X, Globe2, AlertCircle, SlidersHorizontal } from 'lucide-react';
+import { ArrowLeft, BookOpen, CheckCircle2, CircleUserRound, Clock3, Info, Mail, MessageSquare, Paperclip, Phone, Search, Send, ShieldCheck, User, Wifi, WifiOff, X, Globe2, AlertCircle, SlidersHorizontal, Loader2 } from 'lucide-react';
 import type { SupportChatAttachment } from '@/lib/api';
 import SupportChatPromptSettings from './SupportChatPromptSettings';
 import SupportChatKnowledgeSettings from './SupportChatKnowledgeSettings';
@@ -16,6 +16,16 @@ interface ChatSessionData {
   hasUnread?: boolean;
   assignedAdminId?: string | null;
   assignedAdminName?: string | null;
+}
+
+interface SupportSessionCursor {
+  updatedAt: string;
+  id: string;
+}
+
+interface SupportSessionPageInfo {
+  hasMore: boolean;
+  nextCursor: SupportSessionCursor | null;
 }
 
 interface ChatContact {
@@ -52,6 +62,11 @@ interface SupportAgent { id: string; name: string }
 
 const LiveSupportManager: React.FC = () => {
   const [sessions, setSessions] = useState<ChatSession[]>([]);
+  const [sessionPages, setSessionPages] = useState<{ inbox: SupportSessionPageInfo; history: SupportSessionPageInfo }>({
+    inbox: { hasMore: false, nextCursor: null },
+    history: { hasMore: false, nextCursor: null }
+  });
+  const [loadingMore, setLoadingMore] = useState<'inbox' | 'history' | null>(null);
   const [selectedChatId, setSelectedChatId] = useState<string | null>(null);
   const selectedChatIdRef = useRef<string | null>(null);
   const [message, setMessage] = useState('');
@@ -83,6 +98,7 @@ const LiveSupportManager: React.FC = () => {
   const unreadCount = sessions.filter(session => session.hasUnread && !['closed', 'inactive'].includes(session.status)).length;
   const openCount = waitingCount + activeCount;
   const historyCount = sessions.filter(session => ['closed', 'inactive'].includes(session.status)).length;
+  const pageCountLabel = (count: number, view: 'inbox' | 'history') => `${count}${sessionPages[view].hasMore ? '+' : ''}`;
   const filters: Array<{ id: typeof statusFilter; label: string }> = queueView === 'inbox'
     ? [{ id: 'all', label: 'All open' }, { id: 'waiting', label: 'Waiting' }, { id: 'active', label: 'Active' }]
     : [{ id: 'all', label: 'All history' }, { id: 'closed', label: 'Resolved' }, { id: 'inactive', label: 'Inactive' }];
@@ -187,6 +203,13 @@ const LiveSupportManager: React.FC = () => {
   assignedAdminName: s.assignedAdminName || null,
   contact: s.contact || current.find(existing => existing.chatId === s.chatId)?.contact || { name: '', email: '', phone: '', authenticated: false }
   })));
+  });
+
+  socketRef.current.on('support_session_page_info', (data: { inbox?: SupportSessionPageInfo; history?: SupportSessionPageInfo }) => {
+    setSessionPages({
+      inbox: data.inbox || { hasMore: false, nextCursor: null },
+      history: data.history || { hasMore: false, nextCursor: null }
+    });
   });
 
   socketRef.current.on('chat_history', (messages: Message[]) => {
@@ -341,6 +364,44 @@ const LiveSupportManager: React.FC = () => {
     });
   };
 
+  const loadMoreSessions = () => {
+    const view = queueView;
+    const page = sessionPages[view];
+    if (!page.hasMore || !page.nextCursor || !socketRef.current?.connected || loadingMore) return;
+    setLoadingMore(view);
+    setChatError('');
+    socketRef.current.emit('load_support_sessions', { view, cursor: page.nextCursor }, (result: { success: boolean; sessions?: ChatSessionData[]; hasMore?: boolean; nextCursor?: SupportSessionCursor | null; message?: string }) => {
+      setLoadingMore(null);
+      if (!result?.success || !Array.isArray(result.sessions)) {
+        setChatError(result?.message || 'More conversations could not be loaded. Try again.');
+        return;
+      }
+      setSessions(current => {
+        const merged = new Map(current.map(session => [session.chatId, session]));
+        result.sessions!.forEach(item => {
+          const existing = merged.get(item.chatId);
+          merged.set(item.chatId, {
+            chatId: item.chatId,
+            type: item.type,
+            timestamp: new Date(item.timestamp),
+            messages: existing?.messages || [],
+            status: item.status as ChatSession['status'],
+            lastMessage: item.lastMessage,
+            hasUnread: Boolean(item.hasUnread),
+            assignedAdminId: item.assignedAdminId || null,
+            assignedAdminName: item.assignedAdminName || null,
+            contact: item.contact || existing?.contact || { name: '', email: '', phone: '', authenticated: false }
+          });
+        });
+        return [...merged.values()];
+      });
+      setSessionPages(current => ({
+        ...current,
+        [view]: { hasMore: Boolean(result.hasMore), nextCursor: result.nextCursor || null }
+      }));
+    });
+  };
+
   useEffect(() => {
   messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [activeChat?.messages]);
@@ -383,7 +444,7 @@ const LiveSupportManager: React.FC = () => {
         <aside aria-label="Conversation inbox" className={(selectedChatId ? 'hidden' : 'flex') + ' min-h-0 min-w-0 flex-col border-r border-white/[.08] bg-[#0b1017] lg:flex'}>
           <div className="shrink-0 border-b border-white/[.08] px-4 pb-3 pt-4 sm:px-5">
             <div className="mb-3 flex items-center justify-between gap-2">
-              <div><h2 className="text-sm font-semibold">{queueView === 'inbox' ? 'Inbox' : 'History'}</h2><p className="mt-0.5 text-[11px] text-white/42">{visibleSessions.length} {visibleSessions.length === 1 ? 'conversation' : 'conversations'}</p></div>
+              <div><h2 className="text-sm font-semibold">{queueView === 'inbox' ? 'Inbox' : 'History'}</h2><p className="mt-0.5 text-[11px] text-white/42">{pageCountLabel(visibleSessions.length, queueView)} {visibleSessions.length === 1 && !sessionPages[queueView].hasMore ? 'conversation' : 'conversations'} shown</p></div>
               <span className="inline-flex items-center gap-1.5 text-[10px] text-white/42"><span className={'h-1.5 w-1.5 rounded-full ' + (connected ? 'bg-emerald-300' : 'bg-amber-200')} />{connected ? 'Live' : 'Reconnecting'}</span>
             </div>
             <label className="relative block">
@@ -391,8 +452,8 @@ const LiveSupportManager: React.FC = () => {
               <input type="search" value={searchTerm} onChange={event => setSearchTerm(event.target.value)} placeholder="Search conversations" aria-label="Search conversations" className="h-10 w-full border border-white/[.1] bg-white/[.025] pl-9 pr-3 text-xs text-white outline-none transition placeholder:text-white/35 focus:border-sky-200/35 focus:ring-2 focus:ring-sky-200/10" />
             </label>
             <div role="group" aria-label="Conversation section" className="mt-3 grid grid-cols-2 border border-white/[.08] bg-white/[.02] p-1">
-              <button type="button" aria-pressed={queueView === 'inbox'} onClick={() => { setQueueView('inbox'); setStatusFilter('all'); setSelectedChatId(null); setDetailsOpen(false); }} className={'min-h-9 px-2 text-[11px] font-medium transition ' + (queueView === 'inbox' ? 'bg-sky-200/10 text-sky-100' : 'text-white/48 hover:text-white/80')}>Inbox <span className="ml-1 text-[10px] opacity-65">{openCount}</span>{unreadCount > 0 && <span className="ml-1.5 inline-grid h-4 min-w-4 place-items-center bg-sky-200 px-1 text-[9px] font-bold text-slate-950">{unreadCount > 99 ? '99+' : unreadCount}</span>}</button>
-              <button type="button" aria-pressed={queueView === 'history'} onClick={() => { setQueueView('history'); setStatusFilter('all'); setSelectedChatId(null); setDetailsOpen(false); }} className={'min-h-9 px-2 text-[11px] font-medium transition ' + (queueView === 'history' ? 'bg-sky-200/10 text-sky-100' : 'text-white/48 hover:text-white/80')}>History <span className="ml-1 text-[10px] opacity-65">{historyCount}</span></button>
+              <button type="button" aria-pressed={queueView === 'inbox'} onClick={() => { setQueueView('inbox'); setStatusFilter('all'); setSelectedChatId(null); setDetailsOpen(false); }} className={'min-h-9 px-2 text-[11px] font-medium transition ' + (queueView === 'inbox' ? 'bg-sky-200/10 text-sky-100' : 'text-white/48 hover:text-white/80')}>Inbox <span className="ml-1 text-[10px] opacity-65">{pageCountLabel(openCount, 'inbox')}</span>{unreadCount > 0 && <span className="ml-1.5 inline-grid h-4 min-w-4 place-items-center bg-sky-200 px-1 text-[9px] font-bold text-slate-950">{unreadCount > 99 ? '99+' : unreadCount}</span>}</button>
+              <button type="button" aria-pressed={queueView === 'history'} onClick={() => { setQueueView('history'); setStatusFilter('all'); setSelectedChatId(null); setDetailsOpen(false); }} className={'min-h-9 px-2 text-[11px] font-medium transition ' + (queueView === 'history' ? 'bg-sky-200/10 text-sky-100' : 'text-white/48 hover:text-white/80')}>History <span className="ml-1 text-[10px] opacity-65">{pageCountLabel(historyCount, 'history')}</span></button>
             </div>
             <div role="group" aria-label="Filter conversations" className="mt-3 flex gap-1 overflow-x-auto pb-0.5">
               {filters.map(filter => <button key={filter.id} type="button" aria-pressed={statusFilter === filter.id} onClick={() => setStatusFilter(filter.id)} className={'min-h-8 shrink-0 border-b-2 px-2 text-[10px] font-medium transition ' + (statusFilter === filter.id ? 'border-sky-200 text-sky-100' : 'border-transparent text-white/48 hover:text-white/80')}>{filter.label}{filter.id === 'waiting' && waitingCount > 0 ? <span className="ml-1.5 text-amber-200">{waitingCount}</span> : null}</button>)}
@@ -415,6 +476,8 @@ const LiveSupportManager: React.FC = () => {
                 </span>
               </button>;
             }) : queueReady ? <div className="flex min-h-56 flex-col items-center justify-center px-6 py-10 text-center"><span className="mb-3 grid h-11 w-11 place-items-center border border-white/[.09] bg-white/[.025] text-white/40"><MessageSquare className="h-5 w-5" /></span><p className="text-xs font-medium text-white/75">{visibleSessions.length === 0 && (searchTerm || statusFilter !== 'all') ? 'No matching conversations' : queueView === 'inbox' ? 'Your inbox is clear' : 'No chat history yet'}</p><p className="mt-1.5 max-w-[220px] text-[11px] leading-5 text-white/42">{visibleSessions.length === 0 && (searchTerm || statusFilter !== 'all') ? 'Try another search or status filter.' : queueView === 'inbox' ? 'New client requests will appear here.' : 'Resolved and inactive conversations will appear here.'}</p>{(searchTerm || statusFilter !== 'all') && <button type="button" onClick={() => { setSearchTerm(''); setStatusFilter('all'); }} className="mt-3 text-[11px] font-medium text-sky-200 hover:text-white">Clear filters</button>}</div> : null}
+            {sessionPages[queueView].hasMore && <div className="border-t border-white/[.06] px-4 py-3 sm:px-5"><button type="button" onClick={loadMoreSessions} disabled={!connected || loadingMore !== null} className="inline-flex min-h-10 w-full items-center justify-center gap-2 border border-white/[.1] bg-white/[.025] px-3 text-[11px] font-medium text-white/65 transition hover:border-sky-200/25 hover:bg-sky-200/[.05] hover:text-sky-100 disabled:cursor-not-allowed disabled:opacity-45">{loadingMore === queueView ? <><Loader2 className="h-3.5 w-3.5 animate-spin" />Loading conversations…</> : `Load more ${queueView === 'inbox' ? 'open' : 'historical'} conversations`}</button><p className="mt-2 text-center text-[10px] text-white/35">Older conversations stay available here as the queue grows.</p></div>}
+            {!sessionPages[queueView].hasMore && visibleSessions.length > 0 && <p className="border-t border-white/[.06] px-4 py-3 text-center text-[10px] text-white/35">You’re up to date.</p>}
           </div>
         </aside>
 

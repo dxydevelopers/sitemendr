@@ -117,6 +117,7 @@ const ChatSupport: React.FC = () => {
   const [isChatClosed, setIsChatClosed] = useState(false);
   const [isChatInactive, setIsChatInactive] = useState(false);
   const [showEndChatConfirmation, setShowEndChatConfirmation] = useState(false);
+  const chatClosedRef = useRef(false);
   const [isAgentTyping, setIsAgentTyping] = useState(false);
   const [agentType, setAgentType] = useState<string | null>(null);
   const [showGuestContactForm, setShowGuestContactForm] = useState(false);
@@ -200,6 +201,7 @@ const ChatSupport: React.FC = () => {
     localStorage.setItem('sitemendr_chat_token', credentials.chatToken);
     setChatCredentials(credentials);
     setIsChatClosed(entry.status === 'closed');
+    chatClosedRef.current = entry.status === 'closed';
     setIsChatInactive(entry.status === 'inactive');
     setIsHumanSupportRequested(['waiting', 'active'].includes(entry.status));
     setIsAgentConnected(entry.status === 'active');
@@ -302,6 +304,7 @@ const ChatSupport: React.FC = () => {
           setIsAgentConnected(humanRequested && result.status === 'active');
           setAgentType(humanRequested ? result.type || null : null);
           setIsChatClosed(result.status === 'closed');
+          chatClosedRef.current = result.status === 'closed';
           setIsChatInactive(result.status === 'inactive');
         }
       });
@@ -340,17 +343,24 @@ const ChatSupport: React.FC = () => {
       setMessages(prev => prev.some(item => item.id === data.id) ? prev : [...prev, { ...data, timestamp: new Date(data.timestamp) }]);
     });
 
-    socketRef.current.on('chat_closed', () => {
+    socketRef.current.on('chat_closed', (data: { chatId?: string }) => {
+      if (data?.chatId && data.chatId !== chatCredentials.chatId) return;
+      chatClosedRef.current = true;
       setIsAgentTyping(false);
       setIsChatClosed(true);
       setIsChatInactive(false);
       setIsAgentConnected(false);
       setIsHumanSupportRequested(false);
+      setShowEndChatConfirmation(false);
+      setIsLoading(false);
+      setChatError('');
     });
-    socketRef.current.on('chat_inactive', () => {
+    socketRef.current.on('chat_inactive', (data: { chatId?: string }) => {
+      if (data?.chatId && data.chatId !== chatCredentials.chatId) return;
       setIsAgentTyping(false);
       setIsChatInactive(true);
       setIsChatClosed(false);
+      chatClosedRef.current = false;
       setIsAgentConnected(false);
       setIsHumanSupportRequested(false);
     });
@@ -593,6 +603,7 @@ const ChatSupport: React.FC = () => {
         return;
       }
       setIsChatClosed(false);
+      chatClosedRef.current = false;
       setIsChatInactive(false);
       setIsAgentTyping(false);
       setIsHumanSupportRequested(true);
@@ -617,11 +628,19 @@ const ChatSupport: React.FC = () => {
     socketRef.current.emit('end_chat', { chatId: chatCredentials.chatId }, (result: { success: boolean; message?: string }) => {
       setIsLoading(false);
       if (!result?.success) {
+        if (chatClosedRef.current) {
+          setShowEndChatConfirmation(false);
+          setIsChatClosed(true);
+          setIsChatInactive(false);
+          setChatError('');
+          return;
+        }
         setChatError(result?.message || 'This conversation could not be ended. Please try again.');
         return;
       }
       setShowEndChatConfirmation(false);
       setIsChatClosed(true);
+      chatClosedRef.current = true;
       setIsChatInactive(false);
       setIsAgentTyping(false);
       setIsAgentConnected(false);
@@ -640,6 +659,7 @@ const ChatSupport: React.FC = () => {
       localStorage.setItem('sitemendr_chat_token', credentials.chatToken);
       setChatCredentials(credentials);
       setIsChatClosed(false);
+      chatClosedRef.current = false;
       setIsChatInactive(false);
       setShowEndChatConfirmation(false);
       setIsAgentTyping(false);
@@ -832,7 +852,7 @@ const ChatSupport: React.FC = () => {
 
           {/* Input */}
           {showHistory ? <div className="border-t border-white/[0.08] bg-[#0e151e] p-3.5 sm:p-4"><button type="button" onClick={() => setShowHistory(false)} className="min-h-10 text-xs font-medium text-sky-200 hover:text-sky-100">Return to this conversation</button></div> : <form onSubmit={handleSendMessage} className="border-t border-white/[0.08] bg-[#0e151e] p-3.5 sm:p-4">
-            {!isAgentConnected && !isHumanSupportRequested && messages.length > 1 && <button type="button" onClick={() => requestHumanAgent('general')} className="mb-3 text-xs font-medium text-sky-200/80 underline decoration-sky-200/25 underline-offset-4 transition hover:text-sky-100">Need a person? Request an agent</button>}
+            {!showGuestContactForm && !isAgentConnected && !isHumanSupportRequested && messages.length > 1 && <button type="button" onClick={() => requestHumanAgent('general')} className="mb-3 text-xs font-medium text-sky-200/80 underline decoration-sky-200/25 underline-offset-4 transition hover:text-sky-100">Need a person? Request an agent</button>}
             {chatError && <p role="alert" className="mb-3 rounded-lg border border-rose-300/15 bg-rose-300/[.05] px-3 py-2 text-xs text-rose-200">{chatError}</p>}
             {!isChatClosed && !isChatInactive && messages.length > 1 && !showEndChatConfirmation && <button type="button" onClick={() => setShowEndChatConfirmation(true)} className="mb-3 block min-h-8 text-[11px] text-white/45 underline decoration-white/15 underline-offset-4 transition hover:text-white/75">End this chat</button>}
             {showEndChatConfirmation && !isChatClosed && !isChatInactive && <div role="group" aria-label="Confirm ending this chat" className="mb-3 rounded-xl border border-white/10 bg-white/[.035] px-3 py-3"><p className="text-xs font-medium text-white/80">End this conversation?</p><p className="mt-1 text-[11px] leading-5 text-white/50">The conversation will close and its history will be saved. You can start a new chat any time.</p><div className="mt-3 flex flex-wrap gap-2"><button type="button" onClick={endChat} disabled={isLoading} className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-sky-200 px-3 text-xs font-semibold text-slate-950 transition hover:bg-sky-100 disabled:opacity-50">{isLoading ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />}End chat</button><button type="button" onClick={() => setShowEndChatConfirmation(false)} disabled={isLoading} className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-white/10 px-3 text-xs font-medium text-white/65 transition hover:bg-white/[.05] disabled:opacity-50"><XCircle size={13} />Keep chatting</button></div></div>}
