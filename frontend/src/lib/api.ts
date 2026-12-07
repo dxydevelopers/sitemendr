@@ -1281,8 +1281,12 @@ class ApiClient {
     return this.request<{ success: boolean; data: Record<string, unknown> }>('/admin/dashboard/stats');
   }
 
-  async getAdminAnalytics() {
-    return this.request<{ success: boolean; analytics: Record<string, unknown> }>('/admin/analytics');
+  async getAdminAnalytics(period = '30d') {
+    return this.request<{ success: boolean; analytics: Record<string, unknown> }>(`/admin/analytics?period=${encodeURIComponent(period)}`);
+  }
+
+  async getAdminWebsiteTraffic(period = '30d') {
+    return this.request<{ success: boolean; traffic: Record<string, any>; message?: string }>(`/admin/analytics/traffic?period=${encodeURIComponent(period)}`);
   }
 
   async getAdminSubscriptions() {
@@ -1432,6 +1436,10 @@ class ApiClient {
     });
     const qs = query.toString();
     return this.request<{ success: boolean; data: unknown[]; pagination: { page: number; limit: number; total: number; totalPages: number } }>(`/admin/transactions${qs ? `?${qs}` : ''}`);
+  }
+
+  async getAdminBillingOverview() {
+    return this.request<{ success: boolean; invoices: unknown[]; agreements: unknown[]; message?: string }>('/admin/billing-overview');
   }
 
   async getAdminLeads() {

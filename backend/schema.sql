@@ -320,6 +320,7 @@ CREATE TABLE "ChatSession" (
     "type" TEXT NOT NULL DEFAULT 'technical',
     "status" TEXT NOT NULL DEFAULT 'waiting',
     "userId" TEXT,
+    "archivedAt" TIMESTAMP(3),
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" TIMESTAMP(3) NOT NULL,
 
@@ -402,6 +403,9 @@ CREATE UNIQUE INDEX "Template_subscriptionId_key" ON "Template"("subscriptionId"
 
 -- CreateIndex
 CREATE UNIQUE INDEX "ChatSession_externalId_key" ON "ChatSession"("externalId");
+
+-- CreateIndex
+CREATE INDEX "ChatSession_archivedAt_status_updatedAt_idx" ON "ChatSession"("archivedAt", "status", "updatedAt");
 
 -- AddForeignKey
 ALTER TABLE "Assessment" ADD CONSTRAINT "Assessment_leadId_fkey" FOREIGN KEY ("leadId") REFERENCES "Lead"("id") ON DELETE SET NULL ON UPDATE CASCADE;

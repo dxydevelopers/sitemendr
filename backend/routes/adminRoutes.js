@@ -133,6 +133,7 @@ router.delete('/blog/:id', blogController.deletePost);
 
 // Analytics
 router.get('/analytics', analyticsController.getDashboardAnalytics);
+router.get('/analytics/traffic', analyticsController.getWebsiteTrafficAnalytics);
 router.get('/analytics/export', analyticsController.exportAnalytics);
 
 // System & Moderation
@@ -142,5 +143,6 @@ router.put('/comments/:id/status', adminController.updateCommentStatus);
 router.delete('/comments/:id', adminController.deleteComment);
 
 router.get('/transactions', adminController.getAllTransactions);
+router.get('/billing-overview', adminController.getBillingOverview);
 
 module.exports = router;

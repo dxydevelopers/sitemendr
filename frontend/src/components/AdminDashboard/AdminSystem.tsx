@@ -10,8 +10,11 @@ import dynamic from 'next/dynamic';
 import { useState } from 'react';
 import type { ComponentType } from 'react';
 import { Settings2, Bell, Wrench, CreditCard, ArrowRight, ShieldCheck, FileClock, ChevronLeft } from 'lucide-react';
-import type { AnalyticsData, EnforcementSettings, SiteVitals, Recommendation, Subscription } from './AdminDashboard_types';
+import type { AnalyticsData, EnforcementSettings, SiteVitals, Subscription } from './AdminDashboard_types';
 import AdminNotifications from './AdminNotifications';
+import AdminAnalytics from './AdminAnalytics';
+import AdminAnalyticsHub from './AdminAnalyticsHub';
+import AdminWebsiteTraffic from './AdminWebsiteTraffic';
 
 const AdminSystemHealth = dynamic(() => import('../dashboard/AdminSystemHealth'), { ssr: false });
 const PerformanceAudit = dynamic(() => import('../dashboard/PerformanceAudit'), { ssr: false });
@@ -53,6 +56,12 @@ const systemPages: Array<{
 interface AdminSystemProps {
   view: 'analytics' | 'system' | 'health';
   analytics: AnalyticsData;
+  analyticsPeriod: string;
+  setAnalyticsPeriod: (period: string) => void;
+  analyticsLoading: boolean;
+  analyticsError: string | null;
+  onAnalyticsRefresh: (period: string) => void;
+  onNavigate: (tab: string) => void;
   enforcementSettings: EnforcementSettings | null;
   setEnforcementSettings: (updater: (prev: EnforcementSettings | null) => EnforcementSettings | null) => void;
   submitting: boolean;
@@ -71,11 +80,20 @@ interface AdminSystemProps {
 }
 
 export default function AdminSystem({
-  view, analytics, enforcementSettings, setEnforcementSettings, submitting, onUpdateEnforcementSettings,
+  view, analytics, analyticsPeriod, setAnalyticsPeriod, analyticsLoading, analyticsError, onAnalyticsRefresh, onNavigate, enforcementSettings, setEnforcementSettings, submitting, onUpdateEnforcementSettings,
   isSystemWorking, onRunSuspensionCheck, onRunDNSVerification,
   subscriptions, selectedSiteForVitals, setSelectedSiteForVitals, siteVitals, setSiteVitals, loadingVitals, setLoadingVitals, fetchSiteVitals,
 }: AdminSystemProps) {
   const [systemPage, setSystemPage] = useState<SystemPage | null>(null);
+  const [analyticsDestination, setAnalyticsDestination] = useState<'home' | 'business' | 'traffic'>('home');
+  if (view === 'analytics') {
+    if (analyticsDestination === 'traffic') return <AdminWebsiteTraffic onBack={() => setAnalyticsDestination('home')} />;
+    if (analyticsDestination === 'business') return <div className="space-y-4">
+      <button type="button" onClick={() => setAnalyticsDestination('home')} className="inline-flex items-center gap-2 text-sm text-white/55 transition hover:text-white"><ChevronLeft className="h-4 w-4" />All analytics</button>
+      <AdminAnalytics analytics={analytics} period={analyticsPeriod} loading={analyticsLoading} error={analyticsError} onPeriodChange={setAnalyticsPeriod} onRefresh={() => onAnalyticsRefresh(analyticsPeriod)} onNavigate={onNavigate} />
+    </div>;
+    return <AdminAnalyticsHub onSelect={setAnalyticsDestination} />;
+  }
 
   if (view === 'health') {
   return (
@@ -237,65 +255,7 @@ export default function AdminSystem({
   );
   }
 
-  // view === 'analytics'
-  const userGrowthTrend = analytics?.predictions?.growthRate?.users;
-  const revenueGrowthTrend = analytics?.predictions?.growthRate?.revenue;
-  const cards = [
-  { title: 'Traffic_Flow', metrics: [
-  { label: 'Ingress Views', value: analytics?.assessments?.total || '0', trend: `${analytics?.assessments?.conversionRate || 0}% CONV` },
-  { label: 'Nodes', value: analytics?.users?.total || '0', trend: `+${analytics?.users?.new || 0} NEW` },
-  { label: 'Active Users', value: analytics?.users?.active || '0', trend: (userGrowthTrend != null ? `${userGrowthTrend}%` : 'N/A') },
-  ], icon: '🌐' },
-  { title: 'Resource_Revenue', metrics: [
-  { label: 'Gross Credits', value: `${analytics?.revenue?.total || 0}`, trend: (revenueGrowthTrend != null ? `${revenueGrowthTrend}%` : 'N/A') },
-  { label: 'Avg Unit Val', value: `${analytics?.revenue?.averageOrderValue || 0}`, trend: 'N/A' },
-  { label: 'Conv Index', value: `${analytics?.leads?.conversionRate || 0}%`, trend: 'N/A' },
-  ], icon: '💰' },
-  { title: 'Predictions', metrics: [
-  { label: 'Forecast Users', value: analytics?.predictions?.nextWeekUsers ?? 'N/A', trend: 'N/A' },
-  { label: 'Forecast Revenue', value: analytics?.predictions?.nextWeekRevenue != null ? `${analytics.predictions.nextWeekRevenue}` : 'N/A', trend: 'N/A' },
-  { label: 'Conv Rate', value: analytics?.predictions?.nextWeekConversionRate != null ? `${analytics.predictions.nextWeekConversionRate}%` : 'N/A', trend: 'N/A' },
-  ], icon: '🔮' },
-  ];
-
-  return (
-  <div className="space-y-10 animate-fade-in">
-  <div className="flex flex-col">
-  <span className="text-[8px] font-semibold text-ai-blue mb-1">Intelligence_Feed</span>
-  <h2 className="text-xl font-bold flex items-center gap-3 "><span className="w-1.5 h-8 bg-ai-blue rounded-full"></span>System Analytics</h2>
-  </div>
-
-  <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-  {cards.map((card, i) => (
-  <div key={i} className="bg-white/[0.01] border border-white/5 p-8 rounded-3xl flex flex-col">
-  <div className="flex items-center gap-4 mb-8"><h3 className="font-semibold text-xs text-ai-blue">{card.title}</h3></div>
-  <div className="space-y-6 flex-1">
-  {card.metrics.map((m, mi) => (
-  <div key={mi} className="flex justify-between items-end border-b border-white/[0.03] pb-4 last:border-0 last:pb-0">
-  <div><p className="text-[8px] font-semibold text-medium-gray mb-1">{m.label}</p><p className="text-sm font-semibold ">{m.value}</p></div>
-  <span className={`text-[8px] font-semibold px-2 py-1 rounded border ${m.trend.startsWith('+') ? 'text-expert-green border-expert-green/20 bg-expert-green/5' : 'text-medium-gray border-white/10 bg-white/5'}`}>{m.trend}</span>
-  </div>
-  ))}
-  </div>
-  </div>
-  ))}
-  </div>
-
-  <div className="bg-white/[0.01] border border-white/5 p-8 rounded-3xl">
-  <h3 className="text-sm font-semibold mb-8 flex items-center gap-3 ">AI Strategic Recommendations</h3>
-  <div className="grid md:grid-cols-2 gap-4">
-  {analytics?.predictions?.recommendations?.length > 0 ? analytics.predictions.recommendations.map((rec: Recommendation, i: number) => (
-  <div key={i} className="p-6 bg-white/[0.02] border border-white/5 rounded-2xl">
-  <div className="flex items-start gap-4">
-  <div className={`mt-1 w-2 h-2 rounded-full ${rec.type === 'warning' ? 'bg-red-500' : rec.type === 'success' ? 'bg-expert-green' : 'bg-ai-blue'}`}></div>
-  <div><p className="font-semibold text-[11px] mb-2">{rec.category.replace('_', ' ')}</p><p className="text-[9px] text-medium-gray font-bold leading-relaxed opacity-70">{rec.message}</p></div>
-  </div>
-  </div>
-  )) : <div className="col-span-2 p-6 bg-white/[0.02] border border-white/5 rounded-2xl"><p className="text-[9px] text-medium-gray font-semibold text-center">Analyzing...</p></div>}
-  </div>
-  </div>
-  </div>
-  );
+  return null;
 }
 
 function SystemPageShell({

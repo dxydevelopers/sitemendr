@@ -3928,3 +3928,41 @@ exports.getAllTransactions = async (req, res) => {
     res.status(500).json({ success: false, message: 'Failed to load transactions' });
   }
 };
+
+// Shared commercial view for admin Billing & Agreements. Payment status comes
+// from invoice/payment records; site status is deliberately not used as a proxy.
+exports.getBillingOverview = async (req, res) => {
+  try {
+    const [invoices, agreements] = await Promise.all([
+      prisma.billingInvoice.findMany({
+        include: {
+          user: { select: { id: true, name: true, email: true } },
+          payments: { select: { id: true, reference: true, amount: true, currency: true, status: true, createdAt: true }, orderBy: { createdAt: 'desc' } },
+          receipts: { select: { id: true, receiptNumber: true, issuedAt: true }, orderBy: { issuedAt: 'desc' } }
+        },
+        orderBy: { issuedAt: 'desc' },
+        take: 500
+      }),
+      prisma.projectRequest.findMany({
+        where: { serviceType: { in: ['build', 'performance', 'repair'] }, OR: [
+          { paymentAgreementStatus: { in: ['sent', 'confirmed'] } },
+          { totalAgreedAmount: { not: null } },
+          { quoteVersions: { some: { status: 'accepted' } } }
+        ] },
+        select: {
+          id: true, title: true, businessName: true, serviceType: true, status: true, paymentAgreementStatus: true,
+          paymentAgreementType: true, totalAgreedAmount: true, quotedAmount: true, depositAmount: true,
+          quoteCurrency: true, paymentDueDate: true, paymentConfirmedAt: true, updatedAt: true,
+          user: { select: { id: true, name: true, email: true } },
+          quoteVersions: { where: { status: 'accepted' }, orderBy: { version: 'desc' }, take: 1, select: { id: true, version: true, acceptedAt: true, snapshot: true } }
+        },
+        orderBy: { updatedAt: 'desc' },
+        take: 500
+      })
+    ]);
+    res.json({ success: true, invoices, agreements });
+  } catch (error) {
+    logger.error('GET_ADMIN_BILLING_OVERVIEW_ERROR:', error);
+    res.status(500).json({ success: false, message: 'Billing records could not be loaded.' });
+  }
+};

@@ -1,5 +1,6 @@
 const { prisma } = require('../config/db');
 const logger = require('../config/logger');
+const { getWebsiteTrafficReport } = require('../services/googleAnalyticsReporting');
 
 // Get comprehensive analytics dashboard data
 exports.getDashboardAnalytics = async (req, res) => {
@@ -27,46 +28,86 @@ exports.getDashboardAnalytics = async (req, res) => {
         startDate.setDate(endDate.getDate() - 30);
     }
 
-    // User analytics
-    const userStats = await getUserAnalytics(startDate, endDate);
-
-    // Assessment analytics
-    const assessmentStats = await getAssessmentAnalytics(startDate, endDate);
-
-    // Lead analytics
-    const leadStats = await getLeadAnalytics(startDate, endDate);
-
-    // Revenue analytics
-    const revenueStats = await getRevenueAnalytics(startDate, endDate);
-
-    // Content analytics
-    const contentStats = await getContentAnalytics(startDate, endDate);
-
-    // Traffic and engagement
-    const trafficStats = await getTrafficAnalytics(startDate, endDate);
-
-    // Predictive analytics
-    const predictions = await getPredictiveAnalytics(startDate, endDate);
+    // Operational business analytics. Keep currency totals separate; adding
+    // amounts from different currencies would produce a misleading total.
+    const previousStartDate = new Date(startDate);
+    previousStartDate.setTime(startDate.getTime() - (endDate.getTime() - startDate.getTime()));
+    const [clientsTotal, clientsNew, previousClientsNew, projectRows, previousProjectCount,
+      activeProjectCount, completedProjectCount, clientTrendRows, completedTrendRows, paymentTrendRows,
+      currencyPayments, previousCurrencyPayments, overdueInvoices, overdueProjects] = await Promise.all([
+      prisma.user.count({ where: { role: { in: ['client', 'user'] } } }),
+      prisma.user.count({ where: { role: { in: ['client', 'user'] }, createdAt: { gte: startDate, lte: endDate } } }),
+      prisma.user.count({ where: { role: { in: ['client', 'user'] }, createdAt: { gte: previousStartDate, lt: startDate } } }),
+      prisma.projectRequest.findMany({ where: { createdAt: { gte: startDate, lte: endDate } }, select: { status: true, serviceType: true, createdAt: true } }),
+      prisma.projectRequest.count({ where: { createdAt: { gte: previousStartDate, lt: startDate } } }),
+      prisma.projectRequest.count({ where: { status: { notIn: ['completed', 'cancelled', 'canceled', 'rejected', 'declined', 'archived', 'paused'] } } }),
+      prisma.projectRequest.count({ where: { completedAt: { gte: startDate, lte: endDate } } }),
+      prisma.$queryRaw`SELECT TO_CHAR("createdAt", 'YYYY-MM-DD') AS date, COUNT(*)::int AS count FROM "User" WHERE role IN ('client', 'user') AND "createdAt" >= ${startDate} AND "createdAt" <= ${endDate} GROUP BY date ORDER BY date`,
+      prisma.$queryRaw`SELECT TO_CHAR("completedAt", 'YYYY-MM-DD') AS date, COUNT(*)::int AS count FROM "ProjectRequest" WHERE "completedAt" >= ${startDate} AND "completedAt" <= ${endDate} GROUP BY date ORDER BY date`,
+      prisma.$queryRaw`SELECT TO_CHAR("createdAt", 'YYYY-MM-DD') AS date, currency, SUM(amount)::float AS total, COUNT(*)::int AS count FROM "Payment" WHERE status = 'completed' AND "createdAt" >= ${startDate} AND "createdAt" <= ${endDate} GROUP BY date, currency ORDER BY date`,
+      prisma.payment.groupBy({ by: ['currency'], where: { status: 'completed', createdAt: { gte: startDate, lte: endDate } }, _sum: { amount: true }, _count: { _all: true } }),
+      prisma.payment.groupBy({ by: ['currency'], where: { status: 'completed', createdAt: { gte: previousStartDate, lt: startDate } }, _sum: { amount: true }, _count: { _all: true } }),
+      prisma.billingInvoice.count({ where: { status: { in: ['open', 'overdue'] }, dueAt: { lt: endDate } } }),
+      prisma.projectRequest.count({ where: { dueDate: { lt: endDate }, status: { notIn: ['completed', 'cancelled', 'canceled', 'rejected', 'declined', 'archived', 'paused'] } } })
+    ]);
+    const paymentCurrencies = new Set([...currencyPayments, ...previousCurrencyPayments].map(row => row.currency));
+    const projectTrendCounts = projectRows.reduce((counts, row) => {
+      const date = row.createdAt.toISOString().slice(0, 10);
+      counts[date] = (counts[date] || 0) + 1;
+      return counts;
+    }, {});
+    const business = {
+      clients: { total: clientsTotal, new: clientsNew, previousNew: previousClientsNew },
+      projects: {
+        total: projectRows.length,
+        active: activeProjectCount,
+        completed: completedProjectCount,
+        previousTotal: previousProjectCount,
+        byStatus: Object.entries(projectRows.reduce((counts, row) => { const key = row.status || 'unknown'; counts[key] = (counts[key] || 0) + 1; return counts; }, {})),
+        byService: Object.entries(projectRows.reduce((counts, row) => { const key = row.serviceType || 'other'; counts[key] = (counts[key] || 0) + 1; return counts; }, {}))
+      },
+      trends: {
+        projects: Object.entries(projectTrendCounts).map(([date, count]) => ({ date, count })),
+        clients: clientTrendRows.map(row => ({ date: row.date, count: Number(row.count) })),
+        completed: completedTrendRows.map(row => ({ date: row.date, count: Number(row.count) })),
+        payments: paymentTrendRows.map(row => ({ date: row.date, currency: row.currency, total: Number(row.total || 0), count: Number(row.count || 0) }))
+      },
+      revenue: {
+        currencies: [...paymentCurrencies].map(currency => {
+          const current = currencyPayments.find(row => row.currency === currency);
+          const previous = previousCurrencyPayments.find(row => row.currency === currency);
+          return { currency, total: current?._sum.amount || 0, payments: current?._count._all || 0, previousTotal: previous?._sum.amount || 0 };
+        }),
+        overdueInvoices,
+        overdueProjects
+      }
+    };
 
     res.json({
       success: true,
       period,
       dateRange: { start: startDate, end: endDate },
-      analytics: {
-        users: userStats,
-        assessments: assessmentStats,
-        leads: leadStats,
-        revenue: revenueStats,
-        content: contentStats,
-        traffic: trafficStats,
-        predictions
-      }
+      analytics: { business }
     });
   } catch (error) {
     logger.error('DASHBOARD_ANALYTICS_ERROR:', error);
     res.status(500).json({
       success: false,
       message: 'Failed to generate analytics'
+    });
+  }
+};
+
+exports.getWebsiteTrafficAnalytics = async (req, res) => {
+  try {
+    const period = ['7d', '30d', '90d', '1y'].includes(req.query.period) ? req.query.period : '30d';
+    const traffic = await getWebsiteTrafficReport(period);
+    res.json({ success: true, traffic });
+  } catch (error) {
+    logger.error('WEBSITE_TRAFFIC_ANALYTICS_ERROR:', { status: error.response?.status, message: error.message });
+    res.status(502).json({
+      success: false,
+      message: error.publicMessage || 'Google Analytics could not return the traffic report. Check the GA4 reporting configuration.',
     });
   }
 };
@@ -197,7 +238,7 @@ const getRevenueAnalytics = async (startDate, endDate) => {
   try {
     const [aggregate, trends] = await Promise.all([
       prisma.payment.aggregate({
-        where: { status: 'success', createdAt: { gte: startDate, lte: endDate } },
+        where: { status: 'completed', createdAt: { gte: startDate, lte: endDate } },
         _sum: { amount: true },
         _count: { _all: true }
       }),
@@ -207,7 +248,7 @@ const getRevenueAnalytics = async (startDate, endDate) => {
           SUM("amount")::float as amount,
           COUNT(*)::int as count
         FROM "Payment"
-        WHERE status = 'success' AND "createdAt" >= ${startDate} AND "createdAt" <= ${endDate}
+        WHERE status = 'completed' AND "createdAt" >= ${startDate} AND "createdAt" <= ${endDate}
         GROUP BY _id
         ORDER BY _id ASC
       `
@@ -316,7 +357,7 @@ const getPredictiveAnalytics = async (startDate, endDate) => {
         TO_CHAR("createdAt", 'YYYY-MM-DD') as _id,
         SUM("amount") as revenue
       FROM "Payment"
-      WHERE status = 'success' AND "createdAt" >= ${startDate} AND "createdAt" <= ${endDate}
+      WHERE status = 'completed' AND "createdAt" >= ${startDate} AND "createdAt" <= ${endDate}
       GROUP BY _id
       ORDER BY _id ASC
       LIMIT 30

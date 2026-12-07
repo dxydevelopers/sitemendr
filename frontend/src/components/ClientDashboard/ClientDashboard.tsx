@@ -31,12 +31,16 @@ import ClientDomains from './ClientDomains';
 import RepairWorkspace from './RepairWorkspace';
 import { DrillList } from '@/components/ui/DrillShell';
 
-const ClientNotifications = dynamic(() => import('../dashboard/ClientNotifications'), { ssr: false });
-const ResourceLibrary = dynamic(() => import('../dashboard/ResourceLibrary'), { ssr: false });
-const AddonMarketplace = dynamic(() => import('../dashboard/AddonMarketplace'), { ssr: false });
-const PageEditor = dynamic(() => import('../dashboard/PageEditor'), { ssr: false });
-const PerformanceAudit = dynamic(() => import('../dashboard/PerformanceAudit'), { ssr: false });
-const EcommerceManager = dynamic(() => import('../dashboard/EcommerceManager'), { ssr: false });
+function ClientTabLoading({ label }: { label: string }) {
+  return <section role="status" aria-live="polite" className="min-h-48 border-y border-white/[.08] px-4 py-6 sm:px-6"><p className="text-sm font-semibold text-white/75">Opening {label}</p><p className="mt-1 text-xs text-white/40">Preparing this workspace…</p><div className="mt-6 grid gap-3 sm:grid-cols-2"><div className="h-20 border border-white/[.06] bg-white/[.015]"/><div className="h-20 border border-white/[.06] bg-white/[.015]"/></div></section>;
+}
+
+const ClientNotifications = dynamic(() => import('../dashboard/ClientNotifications'), { ssr: false, loading: () => <ClientTabLoading label="notifications"/> });
+const ResourceLibrary = dynamic(() => import('../dashboard/ResourceLibrary'), { ssr: false, loading: () => <ClientTabLoading label="resources"/> });
+const AddonMarketplace = dynamic(() => import('../dashboard/AddonMarketplace'), { ssr: false, loading: () => <ClientTabLoading label="add-ons"/> });
+const PageEditor = dynamic(() => import('../dashboard/PageEditor'), { ssr: false, loading: () => <ClientTabLoading label="the site editor"/> });
+const PerformanceAudit = dynamic(() => import('../dashboard/PerformanceAudit'), { ssr: false, loading: () => <ClientTabLoading label="performance tools"/> });
+const EcommerceManager = dynamic(() => import('../dashboard/EcommerceManager'), { ssr: false, loading: () => <ClientTabLoading label="store tools"/> });
 const AssessmentQuestionnaire = dynamic(() => import('../AssessmentQuestionnaire'), { ssr: false });
 const AssessmentModal = dynamic(() => import('../AssessmentModal'), { ssr: false });
 
@@ -235,9 +239,12 @@ export default function ClientDashboard({ onLogout, initialTab }: ClientDashboar
   params.delete('view');
   params.delete('id');
   params.delete('site');
-  if (tabId === 'dashboard') params.delete('tab');
+  const isTabRoute = pathname.startsWith('/dashboard/');
+  if (isTabRoute) params.delete('tab');
+  else if (tabId === 'dashboard') params.delete('tab');
   else params.set('tab', tabId);
-  router.push(`/dashboard${params.toString() ? `?${params.toString()}` : ''}`);
+  const nextPath = isTabRoute ? `/dashboard/${tabId}` : '/dashboard';
+  window.history.pushState(null, '', `${nextPath}${params.toString() ? `?${params.toString()}` : ''}`);
   };
   const openLiveChat = () => {
   window.dispatchEvent(new Event('sitemendr:open-support-chat'));
@@ -530,7 +537,7 @@ export default function ClientDashboard({ onLogout, initialTab }: ClientDashboar
 
   {activeTab === 'domains' && <ClientDomains dashboard={dashboard} projects={projects} />}
 
-  {activeTab === 'ecommerce' && (scopedProject ? <div className="animate-fade-in"><EcommerceManager subscriptionId={scopedProject.id} purchasedAddons={scopedProject.purchasedAddons} onBrowseAddons={() => openTab('addons')} /></div> : <ProjectContextPrompt projects={projectContexts} onSelect={setSelectedProjectId} />)}
+  {activeTab === 'ecommerce' && (scopedProject ? <EcommerceManager subscriptionId={scopedProject.id} purchasedAddons={scopedProject.purchasedAddons} onBrowseAddons={() => openTab('addons')} /> : <ProjectContextPrompt projects={projectContexts} onSelect={setSelectedProjectId} />)}
 
   {activeTab === 'repair' && <div className="animate-fade-in"><RepairWorkspace projects={projects} /></div>}
 
@@ -548,10 +555,10 @@ export default function ClientDashboard({ onLogout, initialTab }: ClientDashboar
 
   {activeTab === 'billing' && <ClientBilling billing={billing} invoices={billingInvoices} receipts={billingReceipts} refunds={billingRefunds} projects={projects} unavailable={billingUnavailable} onRetry={fetchData} onOpenBuildJourney={openBuildJourneyFromBilling} onOpenRepairJourney={openRepairJourneyFromBilling} onOpenPerformance={openPerformanceFromBilling} onOpenAddons={openAddonsFromBilling} />}
 
-  {activeTab === 'addons' && (scopedProject ? <div className="animate-fade-in"><AddonMarketplace subscription={scopedProject} onRequestCustom={openLiveChat} /></div> : <ProjectContextPrompt projects={projectContexts} onSelect={setSelectedProjectId} />)}
+  {activeTab === 'addons' && (scopedProject ? <AddonMarketplace subscription={scopedProject} onRequestCustom={openLiveChat} /> : <ProjectContextPrompt projects={projectContexts} onSelect={setSelectedProjectId} />)}
 
   {activeTab === 'editor' && (
-  <div className="animate-fade-in">
+  <div>
   {scopedProject ? (
   <PageEditor subscriptionId={scopedProject.id} purchasedAddons={scopedProject.purchasedAddons as unknown[]} />
   ) : (
@@ -561,14 +568,14 @@ export default function ClientDashboard({ onLogout, initialTab }: ClientDashboar
   )}
 
   {activeTab === 'audit' && (
-  <div className="animate-fade-in">
+  <div>
   {scopedProject ? <PerformanceAudit key={scopedProject.id} subscriptionId={scopedProject.id} data={analysisProjectId === scopedProject.id ? analysisResult : savedPerformance?.projectId === scopedProject.id ? savedPerformance.result : null} isRefreshing={isAnalyzing} errorMessage={analysisError?.projectId === scopedProject.id ? analysisError.message : null} actionsLocked={scopedProject.canManageSite === false} disabledReason={scopedProject.canManageSite === false ? 'Performance tools unlock after handoff acceptance and payment closeout.' : !scopedProject.siteUrl ? 'A live deployment is required before this site can be scanned.' : null} onRefresh={scopedProject.canManageSite !== false && scopedProject.siteUrl ? (strategy) => handleAnalyzeSite(scopedProject.id, scopedProject.siteUrl!, strategy) : undefined} onRequestOptimization={openLiveChat} onRequestRepair={openRepairFromPerformance} /> : <ProjectContextPrompt projects={projectContexts} onSelect={setSelectedProjectId} />}
   </div>
   )}
 
-  {activeTab === 'notifications' && <div className="animate-fade-in"><ClientNotifications notifications={notifications} onRefresh={refreshNotifications} onOpenBilling={() => openTab('billing')} onOpenSupportChat={openLiveChat} /></div>}
+  {activeTab === 'notifications' && <ClientNotifications notifications={notifications} onRefresh={refreshNotifications} onOpenBilling={() => openTab('billing')} onOpenSupportChat={openLiveChat} />}
 
-  {activeTab === 'resources' && <div className="animate-fade-in"><ResourceLibrary resources={resources} onSupportRequest={openLiveChat} /></div>}
+  {activeTab === 'resources' && <ResourceLibrary resources={resources} onSupportRequest={openLiveChat} />}
 
   {activeTab === 'settings-hub' && (
   <div className="animate-fade-in w-full min-w-0">

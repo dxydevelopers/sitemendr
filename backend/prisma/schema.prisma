@@ -845,6 +845,7 @@ model ChatSession {
   lastAdminReadAt DateTime?
   assignedAdminId String?
   assignedAdminName String?
+  archivedAt DateTime?
   createdAt DateTime      @default(now())
   updatedAt DateTime      @updatedAt
   messages  ChatMessage[]
@@ -853,6 +854,7 @@ model ChatSession {
 
   @@index([status, updatedAt])
   @@index([status, lastClientMessageAt])
+  @@index([archivedAt, status, updatedAt])
 }
 
 model ChatMessage {

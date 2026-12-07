@@ -367,6 +367,8 @@ const ChatSupport: React.FC = () => {
 
     socketRef.current.on('agent_joined', (data: { agentName: string, type: string }) => {
       setIsAgentTyping(false);
+      setIsChatInactive(false);
+      setIsChatClosed(false);
       setIsAgentConnected(true);
       setIsHumanSupportRequested(true);
       setAgentType(data.type);

@@ -101,25 +101,17 @@ export interface MediaAsset {
   createdAt: string;
 }
 
-export interface Recommendation {
-  type: 'warning' | 'success' | 'info';
-  category: string;
-  message: string;
-}
-
 export interface AnalyticsData {
-  users: { total: number; new: number; active: number; growth?: { date: string; count: number }[] };
-  assessments: { total: number; conversionRate: number; trends?: { date: string; count: number }[] };
-  leads: { total: number; conversionRate: number; trends?: { date: string; count: number }[] };
-  revenue: { total: number; averageOrderValue: number; trends?: { date: string; amount: number }[] };
-  content: Record<string, unknown>;
-  traffic: Record<string, unknown>;
-  predictions: {
-    recommendations: Recommendation[];
-    growthRate?: { users?: number; revenue?: number };
-    nextWeekUsers?: number | string;
-    nextWeekRevenue?: number | string;
-    nextWeekConversionRate?: number | string;
+  business?: {
+    clients: { total: number; new: number; previousNew: number };
+    projects: { total: number; active: number; completed: number; previousTotal: number; byStatus: [string, number][]; byService: [string, number][] };
+    trends: {
+      projects: { date: string; count: number }[];
+      clients: { date: string; count: number }[];
+      completed: { date: string; count: number }[];
+      payments: { date: string; currency: string; total: number; count: number }[];
+    };
+    revenue: { currencies: { currency: string; total: number; payments: number; previousTotal: number }[]; overdueInvoices: number; overdueProjects: number };
   };
 }
 

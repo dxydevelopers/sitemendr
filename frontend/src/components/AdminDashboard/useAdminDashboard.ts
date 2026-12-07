@@ -67,11 +67,10 @@ export function useAdminDashboard(initialTab?: string) {
   const [activeAdminBuildChapter, setActiveAdminBuildChapter] = useState<string | null>(null);
   const [reviewProjects, setReviewProjects] = useState<Subscription[]>([]);
   const [media, setMedia] = useState<MediaAsset[]>([]);
-  const [analytics, setAnalytics] = useState<AnalyticsData>({
-    users: { total: 0, new: 0, active: 0 }, assessments: { total: 0, conversionRate: 0 },
-    leads: { total: 0, conversionRate: 0 }, revenue: { total: 0, averageOrderValue: 0 },
-    content: {}, traffic: {}, predictions: { recommendations: [] },
-  });
+  const [analytics, setAnalytics] = useState<AnalyticsData>({});
+  const [analyticsPeriod, setAnalyticsPeriod] = useState('30d');
+  const [analyticsLoading, setAnalyticsLoading] = useState(false);
+  const [analyticsError, setAnalyticsError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [attentionQueueUnavailable, setAttentionQueueUnavailable] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -85,11 +84,18 @@ export function useAdminDashboard(initialTab?: string) {
   const [isSystemWorking, setIsSystemWorking] = useState(false);
 
   const socketRef = useRef<Socket | null>(null);
+  const analyticsRequestSequence = useRef(0);
   const activeTabRef = useRef(activeTab);
   const selectedProjectRequestIdRef = useRef(selectedProjectRequestId);
 
-  const fetchData = useCallback(async () => {
-    setLoading(true);
+  const fetchData = useCallback(async (showLoading = true, requestedAnalyticsPeriod = analyticsPeriod) => {
+    const analyticsRequestId = activeTab === 'analytics' ? ++analyticsRequestSequence.current : null;
+    if (analyticsRequestId !== null) {
+      setAnalyticsLoading(true);
+      setAnalyticsError(null);
+      setAnalytics({});
+    }
+    if (showLoading) setLoading(true);
     try {
       if (activeTab === 'dashboard') {
         const [statsResult, projectsResult, subscriptionsResult] = await Promise.allSettled([
@@ -144,17 +150,22 @@ export function useAdminDashboard(initialTab?: string) {
         const res = await apiClient.getMedia() as { success: boolean; data: MediaAsset[] };
         if (res.success) setMedia(res.data);
       } else if (activeTab === 'analytics') {
-        const res = await apiClient.getAdminAnalytics() as unknown as { success: boolean; analytics: AnalyticsData };
-        if (res.success) setAnalytics(res.analytics);
+        const res = await apiClient.getAdminAnalytics(requestedAnalyticsPeriod) as unknown as { success: boolean; analytics: AnalyticsData };
+        if (!res.success || !res.analytics?.business) throw new Error('Analytics response did not include the business report.');
+        if (analyticsRequestId === analyticsRequestSequence.current) setAnalytics(res.analytics);
       } else if (activeTab === 'system') {
         const res = await apiClient.getEnforcementSettings() as { success: boolean; data: EnforcementSettings };
         if (res.success) setEnforcementSettings(res.data);
       }
     } catch (error) {
       console.error(`Failed to fetch ${activeTab} data:`, error);
+      if (analyticsRequestId !== null && analyticsRequestId === analyticsRequestSequence.current) {
+        setAnalyticsError('Analytics could not load its business report. Check that the backend is running and connected to the database, then refresh.');
+      }
     }
-    setLoading(false);
-  }, [activeTab]);
+    if (analyticsRequestId !== null && analyticsRequestId === analyticsRequestSequence.current) setAnalyticsLoading(false);
+    if (showLoading) setLoading(false);
+  }, [activeTab, analyticsPeriod]);
 
   useEffect(() => { activeTabRef.current = activeTab; }, [activeTab]);
   useEffect(() => { selectedProjectRequestIdRef.current = selectedProjectRequestId; }, [selectedProjectRequestId]);
@@ -176,7 +187,7 @@ export function useAdminDashboard(initialTab?: string) {
     socketRef.current.on('connect', () => { socketRef.current?.emit('admin_join'); });
 
     socketRef.current.on('new_client_message', () => {
-      if (activeTabRef.current === 'dashboard') fetchData();
+      if (activeTabRef.current === 'dashboard') void fetchData(false);
     });
     socketRef.current.on('project_request_updated', (data: { request?: ProjectRequest }) => {
       if (!data?.request) return;
@@ -197,7 +208,7 @@ export function useAdminDashboard(initialTab?: string) {
       if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('sitemendr:site-availability-alert', { detail: data }));
     });
     socketRef.current.on('build_site_linked', () => {
-      if (activeTabRef.current === 'project-requests') fetchData();
+      if (activeTabRef.current === 'project-requests') void fetchData(false);
     });
     socketRef.current.on('project_conversation_message', (data: { requestId?: string; message?: ReviewChatMessage }) => {
       if (!data?.message) return;
@@ -218,10 +229,7 @@ export function useAdminDashboard(initialTab?: string) {
     return () => { socketRef.current?.disconnect(); };
   }, [fetchData]);
 
-  useEffect(() => { fetchData(); }, [fetchData, activeTab]);
-  useEffect(() => {
-    if (initialTab) setActiveTab(initialTab === 'bookings' ? 'dashboard' : initialTab);
-  }, [initialTab]);
+  useEffect(() => { void fetchData(false); }, [fetchData]);
 
   const handleRunSuspensionCheck = async () => {
     setIsSystemWorking(true);
@@ -699,7 +707,7 @@ export function useAdminDashboard(initialTab?: string) {
     stats, leads, users, subscriptions, assessments, projectRequests, setProjectRequests,
     attentionQueueUnavailable,
     selectedProjectRequestId, setSelectedProjectRequestId, activeAdminBuildChapter, setActiveAdminBuildChapter,
-    reviewProjects, media, analytics, loading, submitting, fetchData,
+    reviewProjects, media, analytics, analyticsPeriod, setAnalyticsPeriod, analyticsLoading, analyticsError, loading, submitting, fetchData,
     selectedAssessment, selectedSubscriptionForEditor, setSelectedSubscriptionForEditor,
     selectedSiteForVitals, setSelectedSiteForVitals, siteVitals, setSiteVitals, loadingVitals, setLoadingVitals,
     isAssessmentModalOpen, setIsAssessmentModalOpen, enforcementSettings, setEnforcementSettings, isSystemWorking,

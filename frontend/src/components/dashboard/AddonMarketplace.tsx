@@ -10,14 +10,13 @@ import {
   Zap, 
   Globe, 
   Search,
-  Loader2,
-  ArrowRight,
+  ArrowLeft,
   Link2,
   Mail,
   ShieldCheck,
-  Cpu
+  MessageCircle,
+  CircleAlert,
 } from 'lucide-react';
-import { apiClient } from '@/lib/api';
 
 interface Addon {
   id: string;
@@ -115,8 +114,8 @@ interface AddonMarketplaceProps {
 }
 
 const AddonMarketplace: React.FC<AddonMarketplaceProps> = ({ subscription, onRequestCustom }) => {
-  const [loading, setLoading] = useState<string | null>(null);
   const [activeCategory, setActiveFilter] = useState('ALL');
+  const [selectedUnavailableAddon, setSelectedUnavailableAddon] = useState<Addon | null>(null);
 
   // Parse purchased addons from JSON field if needed
   const purchasedAddonsList: unknown[] = (() => {
@@ -144,42 +143,21 @@ const AddonMarketplace: React.FC<AddonMarketplaceProps> = ({ subscription, onReq
     return String(purchased.fulfillmentStatus || 'pending');
   };
 
-  const handlePurchase = async (addon: Addon) => {
-  if (hasAddon(addon.id)) {
-  return;
-  }
-
-  setLoading(addon.id);
-  try {
-  const response = await apiClient.initializePayment({
-  amount: addon.price,
-  serviceType: 'addon',
-  description: `Purchase of ${addon.name} Add-on`,
-  metadata: {
-  addonId: addon.id,
-  addonName: addon.name,
-  subscriptionId: subscription?.id
-  }
-  });
-
-  if (response.success && response.data?.paystack?.authorization_url) {
-  window.location.href = response.data.paystack.authorization_url;
-  } else {
-  alert(response.message || 'Payment initialization failed. Please try again.');
-  }
-  } catch (error) {
-  console.error('Purchase failed:', error);
-  alert('Purchase failed. Please try again.');
-  } finally {
-  setLoading(null);
-  }
-  };
-
   const categories = ['ALL', ...Array.from(new Set(ADDONS.map(a => a.category.toUpperCase())))];
   const filteredAddons = ADDONS.filter(a => activeCategory === 'ALL' || a.category.toUpperCase() === activeCategory);
 
+  if (selectedUnavailableAddon) return (
+  <section className="mx-auto max-w-3xl space-y-6">
+  <button type="button" onClick={() => setSelectedUnavailableAddon(null)} className="inline-flex min-h-10 items-center gap-2 text-sm font-semibold text-white/55 transition hover:text-white"><ArrowLeft className="h-4 w-4"/>Back to add-ons</button>
+  <div className="border border-amber-300/20 bg-amber-300/[.04] p-5 sm:p-7">
+  <div className="flex items-start gap-4"><span className="grid h-11 w-11 shrink-0 place-items-center border border-amber-200/20 bg-amber-200/[.05] text-amber-100"><CircleAlert className="h-5 w-5"/></span><div className="min-w-0"><p className="text-[10px] font-semibold uppercase tracking-[.14em] text-amber-100/65">Add-on · {subscription.name}</p><h2 className="mt-2 text-xl font-semibold text-white sm:text-2xl">Service currently unavailable</h2><p className="mt-2 text-sm leading-6 text-white/55">{selectedUnavailableAddon.name} can’t be added to this site right now. Add-on purchases are paused while we review how new features are scoped and connected to existing sites. No payment has been started.</p></div></div>
+  <div className="mt-6 border-t border-white/[.08] pt-5"><p className="text-sm font-semibold text-white">Need help with this feature?</p><p className="mt-1 text-xs leading-5 text-white/45">Tell our team what you’re trying to add. We can discuss the right approach for {subscription.name}.</p><button type="button" onClick={onRequestCustom} disabled={!onRequestCustom} className="mt-4 inline-flex min-h-10 items-center justify-center gap-2 border border-sky-200/25 bg-sky-200/[.08] px-4 text-sm font-semibold text-sky-100 transition hover:bg-sky-200/[.14] disabled:cursor-not-allowed disabled:opacity-50"><MessageCircle className="h-4 w-4"/>Ask for help</button></div>
+  </div>
+  </section>
+  );
+
   return (
-  <div className="space-y-8 animate-fade-in pb-12">
+  <div className="space-y-8 pb-12">
   <div className="flex flex-col gap-4 px-1 lg:flex-row lg:items-center lg:justify-between">
   <div><p className="text-sm text-white/45">Choose an add-on for {subscription.name}. Purchases attach to this site.</p><p className="mt-1 text-xs text-white/32">Some add-ons turn on immediately. Sitemendr sets up external integrations and infrastructure, with progress shown here.</p></div>
    
@@ -245,25 +223,23 @@ const AddonMarketplace: React.FC<AddonMarketplaceProps> = ({ subscription, onReq
 
   <div className="mt-7 relative z-10">
   <button
-  onClick={() => handlePurchase(addon)}
-  disabled={loading === addon.id || isPurchased}
+  onClick={() => { if (!isPurchased) setSelectedUnavailableAddon(addon); }}
+  disabled={isPurchased}
   className={`w-full min-h-11 flex items-center justify-center gap-3 px-4 py-3 rounded-xl font-semibold text-xs transition-colors ${
   isPurchased 
   ? 'bg-expert-green/10 border border-expert-green/20 text-expert-green cursor-default' 
   : 'bg-white/5 border border-white/10 text-white hover:bg-ai-blue hover:border-ai-blue hover:scale-[1.02] active:scale-95 shadow-ai-blue/5'
   } disabled:opacity-50`}
   >
-  {loading === addon.id ? (
-  <><Loader2 className="w-4 h-4 animate-spin" /> Adding...</>
-  ) : isPurchased ? (
+  {isPurchased ? (
   <>
   <Check className="w-4 h-4" />
   <span>{addonStatus === 'active' ? 'Ready on site' : addonStatus === 'fulfilled' ? 'Setup complete' : addonStatus === 'in_progress' ? 'Setup in progress' : 'Setup pending'}</span>
   </>
   ) : (
   <>
-  <Cpu className="w-4 h-4" />
-  <span>Add to this site</span>
+  <MessageCircle className="w-4 h-4" />
+  <span>View availability</span>
   </>
   )}
   </button>
@@ -285,8 +261,8 @@ const AddonMarketplace: React.FC<AddonMarketplaceProps> = ({ subscription, onReq
   onClick={onRequestCustom}
   className="inline-flex min-h-11 flex-shrink-0 items-center gap-3 rounded-lg bg-ai-blue px-5 py-3 text-sm font-semibold text-white transition hover:bg-ai-blue/85"
   >
-  Contact support
-  <ArrowRight className="w-5 h-5" />
+  Ask support about an add-on
+  <MessageCircle className="w-4 h-4" />
   </button>
   </div>
   </div>

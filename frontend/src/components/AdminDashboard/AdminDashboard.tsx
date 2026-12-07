@@ -9,7 +9,7 @@
 
 import dynamic from 'next/dynamic';
 import Image from 'next/image';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
   PanelLeftClose, PanelLeftOpen, ChevronLeft, X,
@@ -38,10 +38,13 @@ const CommentManager = dynamic(() => import('../dashboard/CommentManager'), { ss
 
 export default function AdminDashboard({ onLogout, initialTab }: AdminDashboardProps) {
   const dashboard = useAdminDashboard(initialTab);
+  const handleAnalyticsPeriodChange = useCallback((period: string) => {
+    void dashboard.fetchData(false, period);
+  }, [dashboard.fetchData]);
   const [openBuildCreatorFromOverview, setOpenBuildCreatorFromOverview] = useState(false);
   const {
   activeTab, setActiveTab, openAdminTab, isSidebarOpen, setIsSidebarOpen, isSidebarExpanded, setIsSidebarExpanded,
-  stats, leads, users, subscriptions, assessments, projectRequests, reviewProjects, attentionQueueUnavailable, media, analytics, loading, submitting,
+  stats, leads, users, subscriptions, assessments, projectRequests, reviewProjects, attentionQueueUnavailable, media, analytics, analyticsPeriod, setAnalyticsPeriod, analyticsLoading, analyticsError, loading, submitting,
   searchTerm, setSearchTerm, filterStatus, setFilterStatus,
   selectedSubscriptionForEditor, setSelectedSubscriptionForEditor,
   selectedSiteForVitals, setSelectedSiteForVitals, siteVitals, setSiteVitals, loadingVitals, setLoadingVitals,
@@ -60,7 +63,7 @@ export default function AdminDashboard({ onLogout, initialTab }: AdminDashboardP
   const currentGroup = adminTabGroups.find(group => group.tabs.includes(activeTab))
     || adminTabGroups.find(group => group.id === activeTab)
     || adminTabGroups[0];
-  const displayedGroup = activeArea || (currentGroup.id === 'client-tools' ? currentGroup : null);
+  const displayedGroup = activeArea;
 
   const handleCreateBuildFromOverview = () => {
     setOpenBuildCreatorFromOverview(true);
@@ -183,7 +186,7 @@ export default function AdminDashboard({ onLogout, initialTab }: AdminDashboardP
   <span className="text-white/65">{displayedGroup.label}</span>
   </div>
   <h1 className="mt-4 text-3xl font-semibold tracking-tight text-white sm:text-4xl">{displayedGroup.label}</h1>
-  <p className="mt-2 max-w-2xl text-sm leading-6 text-white/52">{displayedGroup.id === 'communication' ? 'Choose the channel that matches the client’s need and keep the response in the right place.' : displayedGroup.id === 'content' ? 'Manage public content and the conversations attached to it.' : 'Prepare guidance clients can use from their workspace.'}</p>
+  <p className="mt-2 max-w-2xl text-sm leading-6 text-white/52">{displayedGroup.id === 'communication' ? 'Choose the channel that matches the client’s need and keep the response in the right place.' : displayedGroup.id === 'content' ? 'Manage published content, media, comments, and resources for client workspaces.' : 'Manage this area of the admin workspace.'}</p>
   </div>
   <DrillList
   items={displayedGroup.tabs.map(tabId => {
@@ -219,15 +222,17 @@ export default function AdminDashboard({ onLogout, initialTab }: AdminDashboardP
   {(activeTab === 'subscriptions' || activeTab === 'review') && (
   <AdminBilling
   view={activeTab} subscriptions={subscriptions} reviewProjects={reviewProjects}
+  sidebarExpanded={isSidebarExpanded}
   searchTerm={searchTerm} setSearchTerm={setSearchTerm} filterStatus={filterStatus} setFilterStatus={setFilterStatus}
   selectedSubscriptionForEditor={selectedSubscriptionForEditor} setSelectedSubscriptionForEditor={setSelectedSubscriptionForEditor}
   isSystemWorking={isSystemWorking} onTriggerAIGeneration={handleTriggerAIGeneration}
   onSuspendSubscription={handleSuspendSubscription} onDeleteSubscription={handleDeleteSubscription}
   onUpdateReview={handleUpdateReview} onCompleteReview={handleCompleteReview} onDeploySite={handleDeploySite}
+  onOpenProjectRequest={(projectId) => { openAdminTab('project-requests'); dashboard.setSelectedProjectRequestId(projectId); dashboard.setActiveAdminBuildChapter(null); }}
   />
   )}
 
-  {activeTab === 'transactions' && <AdminTransactions />}
+  {activeTab === 'transactions' && <AdminTransactions sidebarExpanded={isSidebarExpanded} />}
 
   {activeTab === 'addon-fulfillment' && <AdminAddonFulfillment />}
 
@@ -238,6 +243,7 @@ export default function AdminDashboard({ onLogout, initialTab }: AdminDashboardP
   {(activeTab === 'analytics' || activeTab === 'system' || activeTab === 'health') && (
   <AdminSystem
   view={activeTab} analytics={analytics} enforcementSettings={enforcementSettings} setEnforcementSettings={setEnforcementSettings}
+  analyticsPeriod={analyticsPeriod} setAnalyticsPeriod={setAnalyticsPeriod} analyticsLoading={analyticsLoading} analyticsError={analyticsError} onAnalyticsRefresh={handleAnalyticsPeriodChange} onNavigate={openAdminTab}
   submitting={submitting} onUpdateEnforcementSettings={handleUpdateEnforcementSettings}
   isSystemWorking={isSystemWorking} onRunSuspensionCheck={handleRunSuspensionCheck} onRunDNSVerification={handleRunDNSVerification}
   subscriptions={subscriptions} selectedSiteForVitals={selectedSiteForVitals} setSelectedSiteForVitals={setSelectedSiteForVitals}
